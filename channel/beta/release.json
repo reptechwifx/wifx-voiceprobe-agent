@@ -1,12 +1,15 @@
 {
   "schema": 1,
   "installer_protocol": 1,
-  "installer_version": "1.0.5",
-  "sequence": 2026112101,
-  "expires": 1803032921,
-  "version": "0.9-029",
-  "release_id": "0.9-029-02caa3e7f127",
-  "source_revision": "02caa3e7f127a3949a9a092708d75eb1f157eea8",
+  "installer_version": "1.0.6",
+  "pjsip_version": "2.18",
+  "pjsip_revision": "24abb0677caced2713848078e24611a7ce6d1692",
+  "pjsip_source_sha256": "ec4a69bb6d3a69a10fdce2a15007bee90b04a9bdf36e265e5ff4eb208f17e24b",
+  "sequence": 2026122701,
+  "expires": 1806102449,
+  "version": "0.9-030",
+  "release_id": "0.9-030-44790ebfe84b",
+  "source_revision": "44790ebfe84b48fc08afb4f3a4559c6d62372bf0",
   "development": false,
   "data_schema": 1,
   "rollback_compatible": true,
@@ -27,56 +30,27 @@
     "0.9-026",
     "0.9-027",
     "0.9-028",
-    "0.9-029"
+    "0.9-029",
+    "0.9-030"
   ],
   "legacy_main_sha256": [
     "4eb79eb3e132ca033689b75d06f559d9a012657ac0dfd14e5731b03b45a30a32"
   ],
   "manager": {
-    "name": "agent-manager-e06047f3fef6.py",
-    "bytes": 130061,
-    "sha256": "e06047f3fef684b6d7d3b7b5020b10ad2ac5d3e4085ec8f5bf32e3f983e844ca"
+    "name": "agent-manager-2f65b053a4bd.py",
+    "bytes": 151988,
+    "sha256": "2f65b053a4bd61ed774709fa853cace11acee574d73a2d42933b019fb71b165b"
   },
   "agent": {
-    "name": "voiceprobe-agent-0.9-029-02caa3e7f127.tar.gz",
-    "bytes": 171607,
-    "sha256": "77d65a432557c04d885bce51dc138a6806ef2cea1845eb1c95f66961414bcf27"
+    "name": "voiceprobe-agent-0.9-030-44790ebfe84b.tar.gz",
+    "bytes": 180829,
+    "sha256": "28ae373e560e3d69211eadbdd7b4154d8a6252c155fdd615f0f76b9a7f246662"
   },
   "runtimes": {
-    "ubuntu-24.04-amd64-cp312": {
-      "name": "ubuntu-24.04-amd64-cp312-a909bea8a0ac.tar.gz",
-      "bytes": 20112093,
-      "sha256": "a909bea8a0ac32dbb8354caeca6952f8949622d5a2e106ec128175f2d1152b23",
-      "python": "3.12",
-      "soabi": "cpython-312-x86_64-linux-gnu",
-      "glibc": "2.39",
-      "dependencies": [
-        "python3",
-        "python3-venv",
-        "ca-certificates",
-        "openssl",
-        "iproute2",
-        "traceroute",
-        "libcap2-bin",
-        "libopus0",
-        "libstdc++6",
-        "libgcc-s1",
-        "libgfortran5",
-        "libquadmath0",
-        "libssl3t64",
-        "libasound2t64"
-      ],
-      "rtp_observer_protocol": 2,
-      "rtp_playout_distribution_protocol": 2,
-      "observer_sha256": "4ec3bb9d41db5284a126db938dcf0d696ddbf8edb140a60c60e02ca4dd336a7f",
-      "rtcp_patch_sha256": "8a7ccd2dcafc2fc29c7b4d1a0af8692a4302b4beefbbd2d2ff7a74f36b06fc31",
-      "rtcp_arithmetic": "vp-rtcp-safe-v1",
-      "rtcp_arithmetic_sha256": "c3a707d73534a20f53db3a4a86c1a90d25c3d15ada06e17f07bd3bf7ed97771c"
-    },
     "debian-12-amd64-cp311": {
-      "name": "debian-12-amd64-cp311-abb95f6a930b.tar.gz",
-      "bytes": 20358222,
-      "sha256": "abb95f6a930b66c2fb5faf4835653d0fafa0e8a1349d5c778f85d81451a8636a",
+      "name": "debian-12-amd64-cp311-d4b12a14a39f.tar.gz",
+      "bytes": 20534348,
+      "sha256": "d4b12a14a39f14af5cee4be1fd201579bf48bc2ff539589ba63bf10ffda0dc3d",
       "python": "3.11",
       "soabi": "cpython-311-x86_64-linux-gnu",
       "glibc": "2.36",
@@ -98,15 +72,15 @@
       ],
       "rtp_observer_protocol": 2,
       "rtp_playout_distribution_protocol": 2,
-      "observer_sha256": "4ec3bb9d41db5284a126db938dcf0d696ddbf8edb140a60c60e02ca4dd336a7f",
-      "rtcp_patch_sha256": "8a7ccd2dcafc2fc29c7b4d1a0af8692a4302b4beefbbd2d2ff7a74f36b06fc31",
+      "observer_sha256": "47958fd85911b667d8624921061b945f1daad3469e98a9141124e2dc74b0f8cd",
+      "rtcp_patch_sha256": "d85eb38d4a930cc168d05b8705015670a65f0d7e2802b5c7db36fa6b1101131e",
       "rtcp_arithmetic": "vp-rtcp-safe-v1",
-      "rtcp_arithmetic_sha256": "c3a707d73534a20f53db3a4a86c1a90d25c3d15ada06e17f07bd3bf7ed97771c"
+      "rtcp_arithmetic_sha256": "89456dc376829b7d07167f8f2178db7b26c000b3b22c7e22285a2456d7bb3d47"
     },
     "debian-13-arm64-cp313": {
-      "name": "debian-13-arm64-cp313-ddb9d4816f70.tar.gz",
-      "bytes": 16494945,
-      "sha256": "ddb9d4816f70f322c2bf55e7244e7dbef4eac532ceb0fa982af980f3b1768e0c",
+      "name": "debian-13-arm64-cp313-3eefa0b95f1f.tar.gz",
+      "bytes": 16658600,
+      "sha256": "3eefa0b95f1fe3149dd89d3817c8be12cf9cd2a3aa11182cdc5e26f590d60d98",
       "python": "3.13",
       "soabi": "cpython-313-aarch64-linux-gnu",
       "glibc": "2.41",
@@ -127,56 +101,18 @@
       ],
       "rtp_observer_protocol": 2,
       "rtp_playout_distribution_protocol": 2,
-      "observer_sha256": "4ec3bb9d41db5284a126db938dcf0d696ddbf8edb140a60c60e02ca4dd336a7f",
-      "rtcp_patch_sha256": "8a7ccd2dcafc2fc29c7b4d1a0af8692a4302b4beefbbd2d2ff7a74f36b06fc31",
+      "observer_sha256": "47958fd85911b667d8624921061b945f1daad3469e98a9141124e2dc74b0f8cd",
+      "rtcp_patch_sha256": "d85eb38d4a930cc168d05b8705015670a65f0d7e2802b5c7db36fa6b1101131e",
       "rtcp_arithmetic": "vp-rtcp-safe-v1",
-      "rtcp_arithmetic_sha256": "c3a707d73534a20f53db3a4a86c1a90d25c3d15ada06e17f07bd3bf7ed97771c"
+      "rtcp_arithmetic_sha256": "89456dc376829b7d07167f8f2178db7b26c000b3b22c7e22285a2456d7bb3d47"
     }
   },
-  "docker": {
-    "name": "voiceprobe-agent-image-0.9-029-02caa3e7f127.tar.gz",
-    "bytes": 102124193,
-    "sha256": "f4cf50ed7d196b5277742de035eb901b938b8a25a06c2feed9f738fa93277305",
-    "reference": "voiceprobe-agent-runtime:0.9-029-02caa3e7f127",
-    "image_ids": [
-      "sha256:afc8d05eff4a4600e70c67adc5d2c68d410d5fb024beb3b865fafe348273ddaa",
-      "sha256:f8a5a77c9b5fd24695a17f8552cbeef346f6cee69605b127e7bbdcda45e9ea6a"
-    ],
-    "rootfs_diff_ids": [
-      "sha256:1d7b9dd8778ebc4d9bf2f64436dd358640718cb349f5640b33bebaea4ffd62c2",
-      "sha256:223e2f83409961b00ded898870281b0f9e5a1b3268f6fb5544ae737bf6bff502",
-      "sha256:4614927bf540eecbfa972453694c7da882e4e4b2c771a8c04ea69a9b8d8e09c9",
-      "sha256:fcda03e2d0fec03143e98032d7fa707bf032c4c144b2bae19a3100ccd373f5f3",
-      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
-      "sha256:39f3cdca03964fc45467b737b46c2f0699a88fbf4164b826ea42f51b63353af7"
-    ]
-  },
-  "artifact_source": "https://github.com/reptechwifx/wifx-voiceprobe-agent/releases/download/agent-0.9-029-installer-1.0.5",
+  "artifact_source": "https://github.com/reptechwifx/wifx-voiceprobe-agent/releases/download/agent-0.9-030-installer-1.0.6",
   "corresponding_sources": [
     {
-      "name": "corresponding-sources-agent-0.9-029-bookworm.tar.gz",
-      "bytes": 412966444,
-      "sha256": "8dfa7f2cd8336a91decbed79ef3bde26a4c5880f391c9c58e781c7ff0deef021"
-    },
-    {
-      "name": "corresponding-sources-arm64-0.9-026.tar.gz",
-      "bytes": 20266808,
-      "sha256": "1cfb272a94ac1929758eabe492e231262792d949ea2bd02e2d6ea76f7f012d90"
-    },
-    {
-      "name": "corresponding-sources-observer-0.9-027.tar.gz",
-      "bytes": 80228,
-      "sha256": "824ca8940241f28434999ae5864a88424a48763b660ae805831fa74bcac767bf"
-    },
-    {
-      "name": "corresponding-sources-rtcp-safe-0.9-017.tar.gz",
-      "bytes": 10745375,
-      "sha256": "b2a9f3e1384d46ff9f38cab1c6b3a208ae0e3971469b4444d5106f1be010113f"
-    },
-    {
-      "name": "corresponding-sources-traceroute-0.9-024.tar.gz",
-      "bytes": 85775,
-      "sha256": "957f45ede6d05dc8607da57dc12b289fbc0021e6729817b6ef09d8c29b924e07"
+      "name": "corresponding-sources-agent-0.9-030-native.tar.gz",
+      "bytes": 96691786,
+      "sha256": "eb3394cc02d5c28cb5c1ae3b9623269c2e033dfee2115948a50460e5bb7f3ab0"
     }
   ]
 }

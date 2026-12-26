@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
-TARGETS={'ubuntu-24.04-amd64-cp312':('ubuntu:24.04','3.12'),'debian-12-amd64-cp311':('debian:bookworm-slim','3.11'),'debian-13-arm64-cp313':('debian:trixie-slim','3.13')}
+TARGETS={'debian-12-amd64-cp311':('debian:bookworm-slim','3.11'),'debian-13-arm64-cp313':('debian:trixie-slim','3.13')}
 DOCKERFILE='''ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 ENV DEBIAN_FRONTEND=noninteractive

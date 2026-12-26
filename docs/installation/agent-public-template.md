@@ -2,11 +2,11 @@
 
 Distribution Agent uniquement, sans Controller, PostgreSQL ni credentials WIFX.
 
-Le candidat 0.9-030 utilise le gestionnaire 1.0.6 et PJSUA2 2.18. Les versions et empreintes exactes sont verrouillées dans `agent/installer/compatibility.json`. L’installation native cible Ubuntu 24.04 AMD64/Python 3.12, Debian 12 AMD64/Python 3.11 et Debian 13 ARM64/Python 3.13 avec systemd. Le service Web local reste sur le port 18441. L’image Docker cible Linux AMD64. La qualification ARM64 sous QEMU ne couvre ni le matériel Raspberry Pi, ni une distribution Raspberry Pi OS spécifique, ni Docker ARM64.
+La version 0.9-030 utilise le gestionnaire 1.0.6 et PJSUA2 2.18. Deux environnements Linux natifs sont distribués avec systemd. Debian 12 AMD64 utilise Python 3.11. Debian 13 et Raspberry Pi OS 64 bits basé sur Debian 13 utilisent Python 3.13 sur ARM64. Le service Web local conserve le port 18441. La validation ARM64 sous QEMU ne couvre pas le matériel Raspberry Pi. Windows x64 suit son propre parcours EXE.
 
 Les commandes d’installation du canal suivent sa version signée active. La présence d’un candidat dans cette archive n’autorise aucune promotion. Les procédures de maintenance doivent respecter le drainage des appels, la vérification des signatures et la compatibilité de retour arrière. Une preuve d’inactivité absente ou périmée suspend l’opération.
 
-La distribution officielle Agent est publiée dans https://github.com/reptechwifx/wifx-voiceprobe-agent ; consulter son README et son rapport de qualification pour les plateformes et commandes effectivement disponibles. Les releases comprennent manifestes signés, SHA-256, dépendances binaires et une image Docker Agent seule. Aucun compte GitLab ou token Registry client n’est requis pour la distribution HTTPS.
+Les versions signées, leurs dépendances et les sources correspondantes sont disponibles après promotion dans le [dépôt public de l’Agent](https://github.com/reptechwifx/wifx-voiceprobe-agent). Aucune authentification GitLab n’est nécessaire. Les distributions Ubuntu et Docker Synology antérieures restent disponibles dans leurs publications d’origine. Elles ne reçoivent aucun paquet 0.9-030. Le périmètre du manifeste signé et du présent guide remplace les anciennes indications de plateforme encore incluses dans l’archive de code commune.
 
 ## Première installation et maintenance
 
@@ -23,7 +23,7 @@ Pour la distribution 0.9-030, télécharger les fichiers de la même release dan
 )
 ```
 
-Activer une fois la maintenance distante avec `sudo voiceprobe-agent enable-remote-update --strict`. Pour une installation Docker gérée, le lanceur reçoit également `--backend docker` et la commande est `sudo voiceprobe-agent-docker enable-remote-update --strict`. Le relais Docker possède un accès privilégié au moteur. Conserver le répertoire de gestion sous contrôle de root. Les mises à jour normales passent ensuite par **Agents → Mettre à jour** dans le Controller.
+Activer une fois la maintenance distante avec `sudo voiceprobe-agent enable-remote-update --strict`. Les mises à jour normales passent ensuite par **Agents → Mettre à jour** dans le Controller.
 
 ## Si le gestionnaire ne reconnaît pas l’Agent
 

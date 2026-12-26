@@ -52,7 +52,9 @@ def package(args):
     # Verify the retained application bootstrap before generating the new entry point.
     subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(args.output / 'signing-public.pem'),
                     '-signature', str(args.output / 'bootstrap.sig'), str(args.output / 'bootstrap.manifest')], check=True)
-    bootstrap = (ROOT / 'agent/installer/bootstrap.sh.in').read_text().replace(
+    has_image = any(row.startswith('docker=') for row in (args.output / 'bootstrap.manifest').read_text().splitlines())
+    template = 'agent/installer/bootstrap.sh.in' if has_image else 'scripts/agent-native-bootstrap.sh.in'
+    bootstrap = (ROOT / template).read_text().replace(
         '@SOURCE_SHELL@', shlex.quote(args.source.rstrip('/'))).replace('@PUBLIC_KEY@', public)
     width = module.signature_bytes(args.output/'signing-public.pem')
     if any((args.output/name).stat().st_size != width for name in ('bootstrap.sig','manager.sig')):
