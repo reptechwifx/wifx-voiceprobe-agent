@@ -1,0 +1,12 @@
+{
+  "agent_version": "0.9-030",
+  "installer_version": "1.0.6",
+  "pjsip_version": "2.18",
+  "offline_bundles_sha256": {
+    "debian-12-amd64-cp311-offline.tar.gz": "d4b12a14a39f14af5cee4be1fd201579bf48bc2ff539589ba63bf10ffda0dc3d",
+    "debian-13-arm64-cp313-offline.tar.gz": "3eefa0b95f1fe3149dd89d3817c8be12cf9cd2a3aa11182cdc5e26f590d60d98",
+    "ubuntu-24.04-amd64-cp312-offline.tar.gz": "3a2e759be24d218fae4489db4681aab4c5a456d09ab68d22bde3354ad1538b28"
+  },
+  "source_tree_files_sha256": "ad5f39f86e21433957f567daa8356db56a7c87a797d5529dd9426360ad691977",
+  "active_channel_changed": false
+}

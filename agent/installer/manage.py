@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-INSTALLER_VERSION = '1.0.4'
+INSTALLER_VERSION = '1.0.6'
 MAX_ARTIFACT = 1024 * 1024 * 1024
 MIN_FREE = 512 * 1024 * 1024
 
@@ -43,7 +43,7 @@ MIN_FREE = 512 * 1024 * 1024
 # One read-only program serves as bounded worker and unprivileged traceroute proxy.
 DOCKER_NETWORK_PROFILE = 'isolated-net-raw-v1'
 DOCKER_NETWORK_PROGRAM = r'''#!/usr/bin/python3
-import argparse, ctypes, ipaddress, json, os, re, socket, stat, struct, subprocess, sys, threading, time
+import argparse, ctypes, ipaddress, json, os, re, select, socket, stat, struct, subprocess, sys, threading, time
 from pathlib import Path
 
 SOCKET='/run/voiceprobe-network/diagnostics.sock'
@@ -65,16 +65,27 @@ def peer(value):
         raise ValueError('Invalid numeric unicast peer')
     return str(address)
 
-def trace(request,verification=False):
-    if set(request)!={'operation','method','peer','queries','hops','wait','sport'}:raise ValueError('Unknown request')
+def trace(request,verification=False,client=None):
+    # Keep the historical fixed profile. Protocol 2 carries bounded integer
+    # milliseconds and a destination port, never arbitrary CLI fragments.
+    common={'operation','method','peer','queries','hops','sport'}
+    timed=set(request)==common|{'wait_ms','interval_ms','port'}
+    if request.get('operation')!='trace' or (not timed and set(request)!=common|{'wait'}):raise ValueError('Unknown request')
     method=request['method'];address=peer(request['peer'])
     if method not in ('udp','icmp') or type(request['queries']) is not int or not 1<=request['queries']<=10 or type(request['hops']) is not int or not 1<=request['hops']<=20:
         raise ValueError('Invalid method or bounds')
-    if request['wait'] not in (.1,.5) or type(request['sport']) is not int or request['sport'] not in (65001,65002):raise ValueError('Invalid probe parameters')
+    if type(request['sport']) is not int or request['sport'] not in (65001,65002):raise ValueError('Invalid source port')
+    if timed:
+        for name,low,high in [('interval_ms',10,1000),('wait_ms',20,2000),('port',1024,65535)]:
+            if type(request[name]) is not int or not low<=request[name]<=high:raise ValueError('Invalid probe parameters')
+        wait=str(request['wait_ms']/1000)+',0,0'
+    else:
+        if request['wait'] not in (.1,.5):raise ValueError('Invalid probe parameters')
+        wait=str(request['wait'])
     args=['/usr/bin/traceroute.db','-n','-q',str(request['queries']),'-m',str(request['hops']),'-N','1','-t','184']
-    args+=['-U','--sport='+str(request['sport']),'-p','65000'] if method=='udp' else ['-I']
-    if verification:args+=['-z','.05']
-    args+=['-w',str(request['wait']),address,'100']
+    args+=['-U','--sport='+str(request['sport']),'-p',str(request.get('port',65000))] if method=='udp' else ['-I']
+    if timed:args+=['-z',str(request['interval_ms']/1000)]
+    args+=['-w',wait,address,'100']
     process=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,env={'PATH':'/usr/bin:/bin','LANG':'C'})
     observed=[]
     if verification:
@@ -85,9 +96,15 @@ def trace(request,verification=False):
                     observed.append(process_state(process.pid))
             except OSError:pass
             time.sleep(.005)
-    try:stdout,stderr=process.communicate(timeout=16)
-    except subprocess.TimeoutExpired:
-        process.kill();process.communicate();return {'exit':124,'stdout':'','stderr':'Diagnostic time budget exceeded'}
+    deadline=time.monotonic()+(20 if timed else 16)
+    while True:
+        try:
+            stdout,stderr=process.communicate(timeout=.2)
+            break
+        except subprocess.TimeoutExpired:
+            # The Agent closes the proxy on its own (possibly shorter) deadline.
+            if time.monotonic()>=deadline or client is not None and select.select([client],[],[],0)[0]:
+                process.kill();process.communicate();return {'exit':124,'stdout':'','stderr':'Diagnostic time budget exceeded'}
     if len(stdout)+len(stderr)>65536:raise ValueError('Diagnostic output too large')
     return {'exit':process.returncode,'stdout':stdout,'stderr':stderr,'observed_processes':observed}
 
@@ -113,17 +130,18 @@ def serve():
                 block=connection.recv(2048)
                 if not block or len(raw)+len(block)>2048:raise ValueError('Invalid request size')
                 raw+=block
-            request=json.loads(raw);connection.settimeout(20)
+            request=json.loads(raw);connection.settimeout(22)
             if request=={'operation':'verify'}:
                 results={}
                 for method in ('udp','icmp'):
-                    result=trace({'operation':'trace','method':method,'peer':'127.0.0.1','queries':3,'hops':1,'wait':.1,'sport':65001},True)
+                    method_args=['-I'] if method=='icmp' else ['-U','--sport=65001','-p','65000']
+                    result=trace(parse_request(['-n','-q','3','-m','1']+method_args+['-z','0.05','-w','0.1,0,0','127.0.0.1','100']),True,connection)
                     seen=result.pop('observed_processes',[])
                     if result['exit'] or not re.search(r'^\s*1\s+127\.0\.0\.1\s',result['stdout'],re.M) or not seen or any(int(s['CapEff'],16)!=RAW or int(s['Uid'].split()[1])!=0 for s in seen):
                         raise RuntimeError('Real diagnostic permissions not verified: '+method)
                     results[method]={'passed':True,'effective':[RAW]}
                 answer={'profile':'isolated-net-raw-v1','worker_uid':0,'worker_gid':1000,'worker_capabilities':state,'worker_no_new_privileges':no_new_privileges(),'no_new_privileges_source':'prctl','loopback':results}
-            elif isinstance(request,dict) and request.get('operation')=='trace':answer=trace(request)
+            elif isinstance(request,dict) and request.get('operation')=='trace':answer=trace(request,client=connection)
             else:raise ValueError('Unknown operation')
             connection.sendall(json.dumps(answer).encode()+b'\n')
         except Exception as error:
@@ -141,7 +159,7 @@ def exchange(request):
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=0 or info.st_gid!=1000 or stat.S_IMODE(info.st_mode)!=0o660:
         raise RuntimeError('Untrusted diagnostic socket')
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as connection:
-        connection.settimeout(18);connection.connect(SOCKET)
+        connection.settimeout(22);connection.connect(SOCKET)
         _,uid,gid=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
         if uid!=0 or gid!=1000:raise RuntimeError('Untrusted diagnostic worker')
         connection.sendall(json.dumps(request).encode()+b'\n');raw=b''
@@ -150,6 +168,26 @@ def exchange(request):
             if not block or len(raw)+len(block)>131072:raise RuntimeError('Invalid diagnostic response')
             raw+=block
     return json.loads(raw)
+
+def milliseconds(value):
+    match=re.fullmatch(r'([0-9])(?:\.([0-9]{1,3}))?',value)
+    if not match:raise ValueError('Invalid time')
+    return 1000*int(match[1])+int((match[2] or '').ljust(3,'0'))
+
+def parse_request(argv):
+    parser=argparse.ArgumentParser(add_help=False,allow_abbrev=False)
+    parser.add_argument('-n',action='store_true');parser.add_argument('-q',type=int,default=10);parser.add_argument('-m',type=int,default=20);parser.add_argument('-N',type=int,default=1);parser.add_argument('-t',type=int,default=184)
+    methods=parser.add_mutually_exclusive_group(required=True);methods.add_argument('-U',action='store_true');methods.add_argument('-I',action='store_true')
+    parser.add_argument('--sport',type=int,default=65001);parser.add_argument('-p',type=int,default=65000);parser.add_argument('-w',default='0.5');parser.add_argument('-z');parser.add_argument('peer');parser.add_argument('packet_bytes',type=int)
+    args=parser.parse_args(argv)
+    if not args.n or args.N!=1 or args.t!=184 or args.packet_bytes!=100:raise ValueError('Unqualified traceroute options')
+    request={'operation':'trace','method':'udp' if args.U else 'icmp','peer':peer(args.peer),'queries':args.q,'hops':args.m,'sport':args.sport}
+    if args.z is not None and args.w.endswith(',0,0'):
+        request.update(wait_ms=milliseconds(args.w[:-4]),interval_ms=milliseconds(args.z),port=args.p)
+    elif args.z is None and args.p==65000 and args.w in ('0.1','0.5','.1','.5'):
+        request.update(wait=float(args.w))
+    else:raise ValueError('Invalid probe timing')
+    return request
 
 def proxy():
     if sys.argv[1:]==['--vp-verify']:
@@ -160,13 +198,7 @@ def proxy():
         if answer.get('profile')!='isolated-net-raw-v1':raise RuntimeError('Worker verification failed')
         answer.update({'uid':1000,'agent_no_new_privileges':True,'agent_capabilities':state})
         print(json.dumps(answer));return 0
-    parser=argparse.ArgumentParser(add_help=False)
-    parser.add_argument('-n',action='store_true');parser.add_argument('-q',type=int,default=10);parser.add_argument('-m',type=int,default=20);parser.add_argument('-N',type=int,default=1);parser.add_argument('-t',type=int,default=184)
-    methods=parser.add_mutually_exclusive_group(required=True);methods.add_argument('-U',action='store_true');methods.add_argument('-I',action='store_true')
-    parser.add_argument('--sport',type=int,default=65001);parser.add_argument('-p',type=int,default=65000);parser.add_argument('-w',type=float,default=.5);parser.add_argument('peer');parser.add_argument('packet_bytes',type=int)
-    args=parser.parse_args()
-    if not args.n or args.N!=1 or args.t!=184 or args.p!=65000 or args.packet_bytes!=100:raise ValueError('Unqualified traceroute options')
-    answer=exchange({'operation':'trace','method':'udp' if args.U else 'icmp','peer':peer(args.peer),'queries':args.q,'hops':args.m,'wait':args.w,'sport':args.sport})
+    answer=exchange(parse_request(sys.argv[1:]))
     if type(answer.get('exit')) is not int or not 0<=answer['exit']<=255 or not isinstance(answer.get('stdout'),str) or not isinstance(answer.get('stderr'),str):raise RuntimeError('Invalid diagnostic result')
     sys.stdout.write(answer['stdout']);sys.stderr.write(answer['stderr']);return answer['exit']
 
@@ -342,6 +374,15 @@ class GithubAssetRedirect(urllib.request.HTTPRedirectHandler):
         return urllib.request.Request(newurl, headers={'Accept':'application/octet-stream'})
 
 
+def signature_bytes(public_key):
+    """The RSA signature wire length is fixed by our provisioned public key."""
+    info = command(['openssl', 'rsa', '-pubin', '-in', str(public_key), '-text', '-noout'],
+                   message='Clé de signature RSA non reconnue.')
+    bits = re.match(rb'^(?:RSA )?Public-Key: \(([0-9]{4,5}) bit\)\r?\n', info)
+    need(bits and 2048 <= int(bits[1]) <= 16384, 'Taille de clé de signature RSA non reconnue.')
+    return (int(bits[1])+7)//8
+
+
 class Source:
     def __init__(self, base, public_key, ca=None):
         self.base = https_url(base)
@@ -383,11 +424,18 @@ class Source:
         finally:
             temporary.unlink(missing_ok=True)
 
+    def verified_manifest(self, directory, name, signature, limit, error):
+        path = self.download(name, Path(directory)/name, maximum=limit)
+        signed = self.download(signature, Path(directory)/signature, maximum=4096)
+        # Some OpenSSL CLIs consume only the expected prefix of the file.
+        need(signed.stat().st_size == signature_bytes(self.key), error)
+        command(['openssl','dgst','-sha256','-verify',str(self.key),'-signature',str(signed),str(path)],
+                message=error)
+        return path
+
     def manager_manifest(self, directory, minimum=0):
-        path=self.download('manager.manifest',Path(directory)/'manager.manifest',maximum=16384)
-        signature=self.download('manager.sig',Path(directory)/'manager.sig',maximum=4096)
-        command(['openssl','dgst','-sha256','-verify',str(self.key),'-signature',str(signature),str(path)],
-                message='Signature du gestionnaire invalide ; aucun code exécuté.')
+        path = self.verified_manifest(directory, 'manager.manifest', 'manager.sig', 16384,
+                                      'Signature du gestionnaire invalide ; aucun code exécuté.')
         value={}
         for line in path.read_text().splitlines():
             key,separator,item=line.partition('=')
@@ -412,16 +460,15 @@ class Source:
         return value
 
     def manifest(self, directory, minimum=0):
-        path = self.download('release.json', Path(directory)/'release.json', maximum=256*1024)
-        signature = self.download('release.sig', Path(directory)/'release.sig', maximum=4096)
-        command(['openssl','dgst','-sha256','-verify',str(self.key),'-signature',str(signature),str(path)],
-                message='Signature de manifeste invalide ; aucun artefact exécuté.')
+        path = self.verified_manifest(directory, 'release.json', 'release.sig', 256*1024,
+                                      'Signature de manifeste invalide ; aucun artefact exécuté.')
         value = json.loads(path.read_text())
-        need(type(value.get('schema')) is int and value['schema'] == 1 and type(value.get('installer_protocol')) is int and value['installer_protocol'] == 1, 'Contrat de distribution incompatible.')
-        need(type(value.get('sequence')) is int and value['sequence'] >= minimum, 'Manifeste plus ancien que celui déjà accepté ; replay refusé.')
+        need(isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] == 1 and type(value.get('installer_protocol')) is int and value['installer_protocol'] == 1, 'Contrat de distribution incompatible.')
+        need(type(value.get('sequence')) is int and value['sequence'] >= max(1, minimum), 'Manifeste plus ancien que celui déjà accepté ; replay refusé.')
         need(type(value.get('expires')) is int and time.time() < value['expires'] <= time.time()+370*86400,
              'Manifeste expiré ou horloge système incorrecte.')
-        need(re.fullmatch(r'\d+\.\d+-\d{3}', value.get('version','')) and
+        need(isinstance(value.get('version'),str) and isinstance(value.get('source_revision'),str) and
+             re.fullmatch(r'\d+\.\d+-\d{3}', value['version']) and
              value.get('release_id') == value.get('version','')+'-'+value.get('source_revision','')[:12] and
              re.fullmatch('[a-f0-9]{40}',value.get('source_revision','')), 'Version/révision de distribution invalide.')
         need(type(value.get('data_schema')) is int and value['data_schema'] == 1 and value.get('rollback_compatible') is True,
@@ -432,6 +479,25 @@ class Source:
             self.artifact_base = value['artifact_source']
             self.artifact_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), GithubAssetRedirect(self.artifact_base), urllib.request.HTTPSHandler(context=self.context))
         return value
+
+
+def catalog_fingerprint(manifest):
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def check_catalog_sequence(settings, manifest):
+    # A successful rollback switches the installed release, never the accepted
+    # sequence. Reapplying the same signed catalog must remain possible.
+    sequence = settings.get('sequence', 0)
+    need(manifest['sequence'] >= sequence, 'Séquence de distribution antérieure refusée.')
+    if sequence != manifest['sequence']:
+        return
+    accepted = settings.get('accepted_catalog_sha256')
+    previous = settings.get('release', {})
+    if not accepted and previous.get('sequence') == sequence:
+        accepted = catalog_fingerprint(previous)
+    need(accepted == catalog_fingerprint(manifest),
+         'Manifeste différent pour une séquence déjà acceptée. Une nouvelle séquence signée est nécessaire.')
 
 
 def same_release(left,right):
@@ -499,8 +565,16 @@ class Engine:
             connection.close()
 
 
+def expected_pjsip(manifest):
+    # Previous signed catalogs predate the explicit PJSIP field.
+    expected='2.18' if manifest.get('version')=='0.9-030' else '2.16'
+    need(manifest.get('pjsip_version',expected)==expected,
+         'Version PJSIP non qualifiée pour cette distribution.')
+    return expected
+
+
 def network_diagnostics(version):
-    return version in ('0.9-024','0.9-025','0.9-026','0.9-027')
+    return version in ('0.9-024','0.9-025','0.9-026','0.9-027','0.9-028','0.9-029','0.9-030')
 
 
 def docker_network_diagnostics(version):
@@ -513,21 +587,80 @@ class Native:
         self.unit_path=Path('/etc/systemd/system')/self.unit
 
     def status(self):
-        r=subprocess.run(['systemctl','is-active','--quiet',self.unit],capture_output=True)
-        return r.returncode==0
+        # is-active returns a nonzero exit code for transitional states and
+        # for bus failures as well as for genuinely inactive units.
+        info=command(['systemctl','show','--property=LoadState,ActiveState,MainPID',self.unit],
+                     timeout=10,message='État systemd indisponible, aucune bascule.')
+        fields=dict(row.split('=',1) for row in info.decode().splitlines() if '=' in row)
+        if fields.get('LoadState')=='loaded' and fields.get('ActiveState')=='active':
+            need(fields.get('MainPID','').isdigit() and int(fields['MainPID'])>1,
+                 'PID du service actif inconnu, bascule reportée.')
+            return True
+        need(fields.get('LoadState') in ('loaded','not-found') and
+             fields.get('ActiveState') in ('inactive','failed') and fields.get('MainPID')=='0',
+             'État systemd transitoire ou indéterminé, bascule reportée.')
+        return False
+
+    def running_instance(self):
+        if not self.status():return None
+        pid=self.pid()
+        need(pid>1,'Processus Agent non confirmé.')
+        return pid,Path('/proc/'+str(pid)+'/stat').read_text().rsplit(') ',1)[1].split()[19]
 
     def pid(self):
         return int(command(['systemctl','show','--property=MainPID','--value',self.unit]).strip() or 0)
 
-    def freeze(self):
-        pid=self.pid();need(pid>1,'PID Agent invalide.')
-        cmd=Path('/proc/'+str(pid)+'/cmdline').read_bytes()
-        need(b'agent/src/main.py' in cmd,'Le service cible ne correspond pas à l’Agent attendu.')
+    def legacy_process(self,hashes,adapter_required,root):
+        # A rollback stores the adapter directly in the installed unit. A fresh
+        # capture has no unit_original, so prove the actual service and command.
+        current=self.m.code/'current'
+        main=current/'agent/src/main.py'
+        observer=self.m.code/'admin/legacy-run.py'
+        need(current.is_symlink() and current.resolve()==root
+             and not main.is_symlink() and main.is_file() and digest(main) in hashes,
+             'Source historique en cours non identifiée, arrêt refusé.')
+        need(self.unit_path.is_file() and not self.unit_path.is_symlink(),
+             'Unité historique absente ou symbolique, arrêt refusé.')
+        lines=[s.strip() for s in self.unit_path.read_text().splitlines() if s.strip().startswith('ExecStart=')]
+        python=str(self.m.code/'venv/bin/python')
+        direct=[python,str(main)]
+        adapted=[python,str(observer),str(main)]
+        if lines==['ExecStart='+' '.join(adapted)]:
+            need(adapter_required and observer.is_file() and not observer.is_symlink()
+                 and observer.read_bytes()==LEGACY_OBSERVER.replace('ALLOWED_HASHES',repr(hashes)).encode(),
+                 'Adaptateur historique non vérifié, arrêt refusé.')
+            argv=adapted
+        else:
+            need(not adapter_required and lines==['ExecStart='+' '.join(direct)],
+                 'Unité historique différente du processus attendu, arrêt refusé.')
+            argv=direct
+        instance=self.running_instance()
+        need(instance and Path('/proc/'+str(instance[0])+'/cmdline').read_bytes().split(b'\0')==
+             [os.fsencode(arg) for arg in argv]+[b''] and self.running_instance()==instance,
+             'Commande historique en cours non confirmée, arrêt refusé.')
+        return instance
+
+    def freeze(self,instance):
+        pid=self.pid()
+        need(pid>1 and instance and pid==instance[0],'PID Agent invalide.')
         marker=lambda p:Path('/proc/'+str(p)+'/stat').read_text().rsplit(') ',1)[1].split()[19]
         subprocess.Popen([sys.executable,'-c',FREEZE_WATCHDOG,str(pid),marker(pid),str(os.getpid()),marker(os.getpid())],
                          stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,close_fds=True)
-        self.frozen_marker=(pid,marker(pid))
-        os.kill(pid,signal.SIGSTOP);return pid
+        need((pid,marker(pid))==instance and self.pid()==pid,'Processus historique remplacé avant suspension.')
+        self.frozen_marker=instance
+        os.kill(pid,signal.SIGSTOP)
+        try:
+            # SIGSTOP is asynchronous. Do not count SQLite rows until the task is stopped.
+            deadline=time.monotonic()+2
+            while time.monotonic()<deadline:
+                fields=Path('/proc/'+str(pid)+'/stat').read_text().rsplit(') ',1)[1].split()
+                need((pid,fields[19])==self.frozen_marker,'Processus historique remplacé, arrêt refusé.')
+                if fields[0]=='T':return pid
+                time.sleep(.02)
+            raise Failure('Suspension historique non confirmée, arrêt refusé.')
+        except BaseException:
+            self.thaw(pid)
+            raise
 
     def thaw(self, pid):
         try: actual=Path('/proc/'+str(pid)+'/stat').read_text().rsplit(') ',1)[1].split()[19]
@@ -540,16 +673,20 @@ class Native:
         command(['systemctl','stop',self.unit],timeout=60,message='Arrêt contrôlé du seul Agent refusé.')
 
     def start(self, release):
+        need(not self.status(),'Service redevenu actif, bascule refusée.')
+        # capture() serializes the native path for the recovery journal. Read
+        # the qualified release before replacing even an existing current link.
+        release=Path(release)
+        network_capability=network_diagnostics(private_json(release/'qualified-release.json').get('version'))
         current=self.m.code/'current'; temporary=self.m.code/'current.new';temporary.unlink(missing_ok=True)
         temporary.symlink_to(release);os.replace(temporary,current)
-        network_capability=network_diagnostics(private_json(release/'qualified-release.json').get('version'))
         security='NoNewPrivileges=false\nCapabilityBoundingSet=CAP_NET_RAW' if network_capability else 'NoNewPrivileges=true'
         text='''[Unit]\nDescription=WIFX Voice Probe Agent\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=simple\nUser=voiceprobe\nGroup=voiceprobe\nWorkingDirectory=CODE/current\nEnvironment=PYTHONUNBUFFERED=1\nEnvironment=CONFIG_FILE=DATA/config.json\nExecStart=CODE/current/venv/bin/python CODE/current/agent/src/main.py\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=20\nSECURITY\nPrivateTmp=true\nProtectSystem=strict\nProtectHome=true\nReadWritePaths=DATA\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n'''.replace('CODE',str(self.m.code)).replace('DATA',str(self.m.data)).replace('SECURITY',security)
         self.unit_path.write_text(text);self.unit_path.chmod(0o644)
         command(['systemctl','daemon-reload']);command(['systemctl','enable',self.unit]);command(['systemctl','start',self.unit])
 
     def restore(self, previous):
-        self.stop()
+        need(not self.status(),'Service redevenu actif, restauration refusée.')
         target=self.m.code/'current.new';target.unlink(missing_ok=True);target.symlink_to(previous['release']);os.replace(target,self.m.code/'current')
         self.unit_path.write_text(previous['unit']);self.unit_path.chmod(0o644)
         command(['systemctl','daemon-reload'])
@@ -587,6 +724,16 @@ class Container:
 
     def status(self):
         item=self.inspect();return bool(item and item['State']['Running'])
+
+    def running_instance(self):
+        item=self.inspect()
+        if not item:return None
+        state=item['State']
+        need(not any(state.get(k) for k in ('Paused','Restarting','Dead','RemovalInProgress')),
+             'État Docker transitoire ou suspendu, bascule reportée.')
+        if not state['Running']:return None
+        need(state.get('StartedAt') and state.get('Pid',0)>1,'Démarrage Docker non confirmé.')
+        return item['Id'],state['StartedAt'],state['Pid']
 
     def freeze(self):
         item=self.inspect();need(item and item['State']['Running'],'Agent Docker inactif.')
@@ -652,8 +799,8 @@ class Container:
             check="""import json,os,time,urllib.request,ssl,sys
 try:
  p='/var/lib/voiceprobe/';c=json.load(open(p+'config.json'));s=json.load(open(p+'.management-status.json'))
- assert time.time()-s['sampled_at']<15 and s['pjsip_version']=='2.16'
- h=c.get('bind','127.0.0.1');h='127.0.0.1' if h=='0.0.0.0' else h
+ assert 0<=time.time()-s['sampled_at']<15 and s['pjsip_version'] in ('2.16','2.18')
+ h=c.get('bind','127.0.0.1');h='127.0.0.1' if h in ('0.0.0.0','auto','::') else h
  u=('https' if c.get('tls_cert') else 'http')+'://'+h+':'+str(c.get('port',18441))+'/login'
  context=ssl.create_default_context(cafile=c['tls_cert']) if c.get('tls_cert') else None
  r=urllib.request.urlopen(u,context=context,timeout=3);assert r.status==200
@@ -811,7 +958,128 @@ except Exception:
         return proof
 
     def restore(self, previous):
-        self.stop();self.start(previous,start=previous.get('was_running',True))
+        need(not self.status(),'Conteneur redevenu actif, restauration refusée.')
+        self.start(previous,start=previous.get('was_running',True))
+
+
+class DockerWorker:
+    """Only the two managed helpers, never the probe or its network service."""
+    def __init__(self, manager, remote):
+        self.manager=manager
+        self.engine=manager.backend.engine
+        self.root=str(safe_directory(manager.args.data_root))
+        self.role='voiceprobe-agent-remote-updater' if remote else 'voiceprobe-agent-updater'
+        self.name=self.role+'-'+manager.args.instance
+        self.remote=remote
+        self.labels={'net.wifx.project':self.role,'net.wifx.instance':manager.args.instance}
+        self.command=[str(manager.code/'admin/manage.py'),'remote-watch' if remote else 'watch',
+                      '--strict','--backend','docker','--data-root',self.root,'--instance',manager.args.instance]
+        self.binds=['/var/run/docker.sock:/var/run/docker.sock:rw',self.root+':'+self.root+':rw']
+
+    def inspect(self, name=None):
+        item=self.engine.call('GET','/containers/'+(name or self.name)+'/json')
+        if not item:return None
+        cfg=item['Config'];host=item['HostConfig'];labels=cfg.get('Labels') or {}
+        cmd=cfg.get('Cmd') or []
+        # The 1.0.5 scheduler added a second bind for the declared image volume.
+        binds=sorted(host.get('Binds') or [])
+        old_binds=self.binds+([] if self.remote else [self.root+':/var/lib/voiceprobe:rw'])
+        valid_command=(cmd==self.command if self.remote else
+                       len(cmd)==len(self.command)+2 and cmd[:-1]==self.command+['--at']
+                       and re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',cmd[-1]))
+        need(all(labels.get(k)==v for k,v in self.labels.items()) and cfg.get('User')=='0:0'
+             and cfg.get('Entrypoint')==['python3'] and valid_command
+             and host.get('NetworkMode')=='host' and not host.get('Privileged') and not host.get('Mounts')
+             and not host.get('VolumesFrom') and not host.get('Devices')
+             and all(cap.removeprefix('CAP_') in ('CHOWN','DAC_OVERRIDE','FOWNER') for cap in host.get('CapAdd') or [])
+             and not host.get('PidMode') and not host.get('PortBindings')
+             and binds in (sorted(self.binds),sorted(old_binds))
+             and re.fullmatch('[0-9a-f]{64}',item['Id']),
+             'Auxiliaire Docker différent du contrat de cette instance, intervention refusée.')
+        return item
+
+    def create(self, image, at=None, replaces=None):
+        tmpfs={'/tmp':'rw,nosuid,nodev,noexec,mode=1777,size=32m'}
+        if self.root!='/var/lib/voiceprobe':
+            tmpfs['/var/lib/voiceprobe']='rw,nosuid,nodev,noexec,mode=0700,size=1m'
+        host={'NetworkMode':'host','RestartPolicy':{'Name':'unless-stopped'},'Binds':self.binds,
+              'ReadonlyRootfs':True,'Tmpfs':tmpfs,'SecurityOpt':['no-new-privileges:true'],
+              'CapDrop':['ALL'],'CapAdd':['CHOWN','DAC_OVERRIDE','FOWNER'],
+              'LogConfig':{'Type':'json-file','Config':{'max-size':'5m','max-file':'3'}}}
+        # Stage the verified download on the private management filesystem,
+        # not in the NAS RAM disk. The normal free-space checks still apply.
+        config={'Image':image,'User':'0:0','Healthcheck':{'Test':['NONE']},'Entrypoint':['python3'],
+                'Env':['TMPDIR='+str(self.manager.code)],
+                'Cmd':self.command+([] if self.remote else ['--at',at]),'Labels':self.labels,'HostConfig':host}
+        name=self.name
+        if replaces:
+            name+='-next'
+            config['Env'].append('VP_WORKER_REPLACES='+replaces)
+        item=self.engine.call('POST','/containers/create?name='+name,config)
+        need(item and re.fullmatch('[a-f0-9]{64}',item['Id']),'Création du relais Docker refusée.')
+        cid='/containers/'+item['Id']
+        try:
+            need(self.engine.call('POST',cid+'/start') is not None,'Démarrage de l’auxiliaire Docker refusé.')
+        except Failure:
+            created=self.inspect(item['Id'])
+            if created and created['State']['Status']=='created' and created['Image']==image:
+                self.engine.call('DELETE',cid+'?v=false&force=false')
+            raise
+
+    def refresh(self, previous, image):
+        current=self.inspect()
+        if not current or not current['State']['Running'] or current['Image']==image:return
+        need(current['Image']==previous,'Image de gestion antérieure non reconnue, remplacement suspendu.')
+        if not self.remote:
+            plan=private_json(self.manager.code/'schedule.json')
+            need(plan.get('enabled') is True and plan.get('at_utc')==current['Config']['Cmd'][-1],
+                 'Planification non confirmée, remplacement suspendu.')
+        need(not self.inspect(self.name+'-next') and not self.inspect(self.name+'-previous'),
+             'Relève de l’auxiliaire déjà en cours.')
+        self.create(image,current['Config']['Cmd'][-1],current['Id'])
+
+    def take_over(self, old_id):
+        # An updater can be a child of the old relay. Its lock must be released
+        # before that relay can be stopped. No access to the call process here.
+        need(re.fullmatch('[0-9a-f]{64}',old_id),'Identifiant de relève Docker invalide.')
+        with (self.manager.code/'management.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            current=self.inspect()
+            old=self.inspect(old_id)
+            token='VP_WORKER_REPLACES='+old_id
+            if current and token in (current['Config'].get('Env') or []) and not old:return
+            settings=private_json(self.manager.settings_path)
+            prior=settings.get('previous') or {}
+            previous=prior.get('backend',{}).get('local_image_id')
+            need(old and old['Id']==old_id and old['Image']==previous
+                 and previous in prior.get('release',{}).get('docker',{}).get('image_ids',[]),
+                 'Ancienne image de gestion non confirmée, aucun arrêt.')
+            successor=self.inspect(self.name+'-next') or current
+            need(successor and successor['Id']!=old_id and successor['State']['Running']
+                 and token in (successor['Config'].get('Env') or [])
+                 and successor['Image'] in settings['release']['docker']['image_ids']
+                 and successor['Config']['Cmd']==old['Config']['Cmd'],
+                 'Nouvel auxiliaire Docker non confirmé, aucun arrêt.')
+            def rename(item, name):
+                need(self.engine.call('POST','/containers/'+item['Id']+'/rename?name='+name) is not None,
+                     'Renommage de l’auxiliaire Docker refusé.')
+            retired=self.name+'-previous'
+            if current and current['Id']==old_id:
+                need(old['State']['Running'],'Ancien auxiliaire désactivé, relève suspendue.')
+                rename(old,retired)
+            need((self.inspect(retired) or {}).get('Id')==old_id,'Ancien auxiliaire Docker différent.')
+            if not current or current['Id']!=successor['Id']:
+                try:rename(successor,self.name)
+                except Failure:
+                    if not self.inspect():rename(old,self.name)
+                    raise
+            active=self.inspect()
+            need(active and active['Id']==successor['Id'] and active['State']['Running'],
+                 'Nouvel auxiliaire Docker absent, ancien conservé.')
+            if old['State']['Running']:self.engine.call('POST','/containers/'+old_id+'/stop?t=30')
+            stopped=self.inspect(retired)
+            if stopped and stopped['Id']==old_id and not stopped['State']['Running']:
+                self.engine.call('DELETE','/containers/'+old_id+'?v=false&force=false')
 
 
 class Manager:
@@ -877,9 +1145,11 @@ class Manager:
     def read_status(self,fresh=True):
         try:
             result=private_json(self.data/'.management-status.json')
-            if fresh:need(time.time()-result.get('sampled_at',0)<8,'Statut Agent périmé.')
+            need(isinstance(result,dict),'Statut Agent invalide.')
+            sampled=result.get('sampled_at')
+            if fresh:need(type(sampled) in (int,float) and 0<=time.time()-sampled<8,'Statut Agent périmé.')
             return result
-        except (OSError,ValueError,Failure):return None
+        except (OSError,ValueError,Failure,OverflowError,RecursionError):return None
 
     def version_at(self,release):
         for candidate in [Path(release)/'agent/VERSION',Path(release)/'VERSION']:
@@ -927,34 +1197,118 @@ class Manager:
         except sqlite3.Error:
             raise Failure('État SQLite illisible ; aucun arrêt de la sonde.') from None
 
-    def drain(self,release):
-        if not self.backend.status():return
-        status=self.read_status()
-        if not status or (status.get('maintenance') or {}).get('protocol')!=1:
-            need(not self.args.scheduled,'Agent historique sans drainage : mise à jour planifiée reportée.')
-            need(self.previous and self.args.backend=='native','Agent Docker historique sans protocole de maintenance : transition non qualifiée, mise à jour refusée.')
-            main=Path(self.previous['release'])/'agent/src/main.py'
-            need(main.is_file() and digest(main) in release.get('legacy_main_sha256',[]),
-                 'Agent historique non reconnu : aucune preuve de sécurité pour arrêter ses appels.')
-            need(self.idle_database(),'Appels historiques actifs : mise à jour reportée, Agent conservé.')
-            self.frozen=self.backend.freeze()
-            if not self.idle_database():
-                self.backend.thaw(self.frozen);self.frozen=None
-                raise Failure('Un appel vient de démarrer ; mise à jour reportée sans bascule.')
-            print('Agent003 reconnu et figé à vide ; aucun drainage de campagne Controller revendiqué.',flush=True)
+    @staticmethod
+    def maintenance_status(status):
+        if not isinstance(status,dict):
+            return None
+        maintenance=status.get('maintenance')
+        if not isinstance(maintenance,dict) or type(maintenance.get('protocol')) is not int or maintenance['protocol']!=1:
+            return None
+        return maintenance
+
+    def confirmed_idle(self,status,nonce):
+        maintenance=self.maintenance_status(status)
+        return bool(maintenance and maintenance.get('nonce')==nonce and maintenance.get('paused') is True and
+                    all(type(status.get(k)) is int and status[k]==0 for k in ('active_calls','prepared_calls')))
+
+    def stop_if_idle(self,release,before_stop=None,*,legacy_root=None):
+        """Reacquire a fresh lease on every stop, including rollback and recovery."""
+        instance=self.backend.running_instance()
+        if instance is None:
+            if before_stop:before_stop()
+            need(self.backend.running_instance() is None,'Agent redémarré pendant la préparation, bascule reportée.')
             return
-        nonce=secrets.token_hex(32)
-        request=self.data/'.update-request.json';atomic(request,{'nonce':nonce,'expires':time.time()+self.args.drain_timeout+180})
-        owner=self.cfg.stat();os.chown(request,owner.st_uid,owner.st_gid)
-        deadline=time.monotonic()+self.args.drain_timeout
-        while time.monotonic()<deadline:
-            status=self.read_status()
-            if (status and status.get('maintenance',{}).get('nonce')==nonce and
-                    status['maintenance'].get('paused') is True and status.get('active_calls')==0 and status.get('prepared_calls')==0):
+        nonce=self.drain(release,legacy_root=legacy_root)
+        try:
+            if before_stop:before_stop()
+            need(instance==self.backend.running_instance(),'Processus Agent remplacé pendant le drainage, arrêt refusé.')
+            if self.frozen:
+                need(self.args.backend=='native' and self.frozen==instance[0] and self.idle_database(),
+                     'Inactivité historique non confirmée, arrêt refusé.')
+            else:
+                need(nonce,'Absence de preuve de drainage, arrêt refusé.')
+                lease=private_json(self.data/'.update-request.json')
+                status=self.read_status()
+                need(lease.get('nonce')==nonce and lease.get('expires',0)>time.time()+5
+                     and self.confirmed_idle(status,nonce)
+                     and (self.args.backend!='native' or status.get('pid')==instance[0]),
+                     'Preuve de drainage expirée ou remplacée, arrêt refusé.')
+            self.backend.stop()
+            self.frozen=None
+            need(not self.backend.status(),'Arrêt de la sonde non confirmé, bascule refusée.')
+        finally:
+            if self.frozen:
+                self.backend.thaw(self.frozen);self.frozen=None
+
+    def stop_recovery_target(self,state):
+        # During a rollback 'previous' is the modern version we must restore,
+        # not the historical code now running. Use only the journalled target.
+        target=state.get('target',{})
+        root=None
+        if state.get('operation')=='rollback' and target.get('version')=='0.9-003':
+            saved=state.get('settings_before',{}).get('previous') or {}
+            path=(saved.get('backend') or {}).get('release')
+            need(self.args.backend=='native' and saved.get('release')==target
+                 and isinstance(path,str) and Path(path).is_absolute(),
+                 'Cible historique du retour non confirmée, arrêt refusé.')
+            root=Path(path)
+        self.stop_if_idle(target,legacy_root=root)
+
+    def drain(self,release,*,legacy_root=None):
+        if not self.backend.status():return
+        # Missing samples also occur during boot, after a DHCP change and while
+        # the exporter retries. Only a signed, positively identified old binary
+        # can ever use the SQLite path. An unknown or stale sample proves nothing.
+        status=self.read_status()
+        if not self.maintenance_status(status):
+            if legacy_root is None and self.previous and self.args.backend=='native':
+                legacy_root=Path(self.previous['release'])
+            main=legacy_root/'agent/src/main.py' if legacy_root else None
+            legacy=(main and main.is_file() and not main.is_symlink() and
+                    digest(main) in release.get('legacy_main_sha256',[]))
+            # On rollback the hash-qualified 003 adapter only exports protocol 0.
+            observation=status.get('maintenance') if status else None
+            observer=(isinstance(observation,dict) and type(observation.get('protocol')) is int
+                      and observation['protocol']==0)
+            if legacy and (not (status and 'maintenance' in status) or observer):
+                need(not self.args.scheduled,'Agent historique sans drainage : mise à jour planifiée reportée.')
+                need(self.idle_database(),'Appels historiques actifs : mise à jour reportée, Agent conservé.')
+                instance=self.backend.legacy_process(release['legacy_main_sha256'],observer,legacy_root)
+                if observer:
+                    need(status.get('pid')==instance[0] and all(type(status.get(k)) is int and status[k]==0
+                         for k in ('active_calls','prepared_calls')),
+                         'Adaptateur historique sans preuve d’inactivité, arrêt refusé.')
+                self.frozen=self.backend.freeze(instance)
+                try:
+                    need(self.idle_database(),'Un appel vient de démarrer ; mise à jour reportée sans bascule.')
+                except BaseException:
+                    self.backend.thaw(self.frozen);self.frozen=None
+                    raise
+                print('Agent003 reconnu et figé à vide ; aucun drainage de campagne Controller revendiqué.',flush=True)
                 return
-            time.sleep(.25)
-        request.unlink(missing_ok=True)
-        raise Failure('Fin des appels non confirmée dans le délai ; mise à jour reportée et tests locaux réautorisés.')
+            deadline=time.monotonic()+min(12,self.args.drain_timeout)
+            while not self.maintenance_status(status) and time.monotonic()<deadline:
+                time.sleep(.25)
+                status=self.read_status()
+            need(self.maintenance_status(status),
+                 'Statut de maintenance absent, périmé ou incompatible. Agent historique non reconnu ou démarrage en cours. '
+                 'Mise à jour reportée sans arrêt. Vérifier le diagnostic local et la version du gestionnaire.')
+        nonce=secrets.token_hex(32)
+        request=self.data/'.update-request.json'
+        confirmed=False
+        try:
+            atomic(request,{'nonce':nonce,'expires':time.time()+self.args.drain_timeout+180})
+            owner=self.cfg.stat();os.chown(request,owner.st_uid,owner.st_gid)
+            deadline=time.monotonic()+self.args.drain_timeout
+            while time.monotonic()<deadline:
+                status=self.read_status()
+                if self.confirmed_idle(status,nonce):
+                    confirmed=True
+                    return nonce
+                time.sleep(.25)
+            raise Failure('Fin des appels non confirmée dans le délai ; mise à jour reportée et tests locaux réautorisés.')
+        finally:
+            if not confirmed:request.unlink(missing_ok=True)
 
     def backup(self):
         directory=self.code/'backups'/(dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+secrets.token_hex(4))
@@ -1003,8 +1357,13 @@ class Manager:
         unit=self.previous['unit']
         expected='ExecStart='+str(self.code/'venv/bin/python')+' '+str(self.code/'current/agent/src/main.py')
         need(expected in unit.splitlines(),'Service historique différent du contrat qualifié ; aucune substitution.')
-        directory=self.code/'admin';directory.mkdir(exist_ok=True,mode=0o755);directory.chmod(0o755)
+        directory=self.code/'admin'
+        need(not directory.is_symlink(),'Répertoire d’administration symbolique, écriture refusée.')
+        directory.mkdir(exist_ok=True,mode=0o755);directory.chmod(0o755)
         observer=directory/'legacy-run.py'
+        need(not directory.is_symlink() and not observer.is_symlink()
+             and (not observer.exists() or (observer.is_file() and observer.stat().st_nlink==1)),
+             'Emplacement de l’adaptateur historique ambigu, écriture refusée.')
         observer.write_text(LEGACY_OBSERVER.replace('ALLOWED_HASHES',repr(manifest['legacy_main_sha256'])));observer.chmod(0o755)
         self.previous['unit_original']=unit
         self.previous['unit']=unit.replace(expected,'ExecStart='+str(self.code/'venv/bin/python')+' '+str(observer)+' '+str(self.code/'current/agent/src/main.py'))
@@ -1020,7 +1379,7 @@ class Manager:
                      'Outil réseau de la release native inaccessible au compte Agent.')
                 need('cap_net_raw=ep' in command(['getcap',str(release/'bin/traceroute')]).decode(),
                      'Capacité ICMP absente de la release native existante.')
-            self.runtime_test(release/'venv/bin/python')
+            self.runtime_test(release/'venv/bin/python',expected_pjsip(manifest))
             return release
         self.dependencies(runtime)
         (self.code/'releases').mkdir(parents=True,exist_ok=True,mode=0o755)
@@ -1034,7 +1393,7 @@ class Manager:
             with tempfile.TemporaryDirectory(prefix='voiceprobe-runtime-') as binary_dir:
                 extract(runtime_file,binary_dir,128*1024*1024)
                 binary=Path(binary_dir)/'pjsip';info=json.loads((binary/'binary.json').read_text())
-                need(info.get('platform')==self.platform_key() and info.get('pjsip_version')=='2.16' and info.get('python')=='.'.join(map(str,sys.version_info[:2]))
+                need(info.get('platform')==self.platform_key() and info.get('pjsip_version')==expected_pjsip(manifest) and info.get('python')=='.'.join(map(str,sys.version_info[:2]))
                      and info.get('soabi')==sysconfig.get_config_var('SOABI') and info.get('glibc')==platform.libc_ver()[1],
                      'Binaire PJSUA2 incompatible avec la plateforme ou l’ABI Python.')
                 wheels=binary/'wheels'
@@ -1052,7 +1411,7 @@ class Manager:
                      'Architecture ELF PJSUA2 différente du Python natif ; aucun chargement.')
                 for module in modules:shutil.copy2(module,site/module.name)
                 shutil.copy2(binary/'binary.json',stage/'pjsip-binary.json')
-            self.runtime_test(stage/'venv/bin/python')
+            self.runtime_test(stage/'venv/bin/python',expected_pjsip(manifest))
             for path in [stage,*stage.rglob('*')]:
                 if not path.is_symlink():
                     path.chmod(0o755 if path.is_dir() or path.stat().st_mode&0o111 else 0o644)
@@ -1066,9 +1425,9 @@ class Manager:
             shutil.move(str(stage),release)
         return release
 
-    def runtime_test(self,python):
+    def runtime_test(self,python,pjsip_version):
         command([str(python),'-c',
-          'import requests,websockets,numpy,pjsua2 as p,sys; from pathlib import Path; assert Path(p.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); e=p.Endpoint(); e.libCreate(); c=p.EpConfig(); c.logConfig.level=0; c.logConfig.consoleLevel=0; e.libInit(c); e.libStart(); e.audDevManager().setNullDev(); assert e.libVersion().full=="2.16"; assert hasattr(p.Call,"getVoiceProbeStats"); assert all(any(x.codecId.startswith(k) for x in e.codecEnum2()) for k in ("G722/","PCMA/","PCMU/")); e.libDestroy()'],
+          'import requests,websockets,numpy,pjsua2 as p,sys; from pathlib import Path; assert Path(p.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); e=p.Endpoint(); e.libCreate(); c=p.EpConfig(); c.logConfig.level=0; c.logConfig.consoleLevel=0; e.libInit(c); e.libStart(); e.audDevManager().setNullDev(); assert e.libVersion().full==sys.argv[1]; assert hasattr(p.Call,"getVoiceProbeStats"); assert all(any(x.codecId.startswith(k) for x in e.codecEnum2()) for k in ("G722/","PCMA/","PCMU/")); e.libDestroy()',pjsip_version],
           timeout=30,message='Import/initialisation SIP ou codecs du binaire PJSUA2 refusés ; aucune compilation sur la cible.')
 
     def prepare_docker(self,manifest,archive):
@@ -1139,16 +1498,17 @@ class Manager:
             password=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789') for _ in range(28))
         need(16<=len(password)<=200,'Mot de passe de16à200 caractères requis.')
         controller=https_url(self.args.controller or 'https://vp.wifx.net')
-        bind=self.args.bind or lan_address()
-        address=ipaddress.ip_address(bind)
-        need(address.version==4 and (address.is_private or address.is_loopback) and not address.is_unspecified,
-             'Écoute administrative limitée à une IPv4 privée/loopback ; 0.0.0.0 et IPv6 publique refusés pour une nouvelle installation.')
+        bind=self.args.bind or "auto"
+        if bind != 'auto':
+            address=ipaddress.ip_address(bind)
+            need(address.version==4 and (address.is_private or address.is_loopback) and not address.is_unspecified,
+                 'Écoute administrative : auto ou IPv4 privée/loopback requise.')
         ports={'port':self.args.port,'sip_port':self.args.sip_port,'rtp_base_port':self.args.rtp_base_port or self.available_rtp_base()}
         need(1024<=ports['port']<=65535 and 1024<=ports['sip_port']<=65535 and 1024<=ports['rtp_base_port']<=62000,
              'Ports Agent hors limites.')
         for typ,port in [(socket.SOCK_STREAM,ports['port']),(socket.SOCK_STREAM,ports['sip_port']),(socket.SOCK_DGRAM,ports['sip_port'])]:
             with socket.socket(socket.AF_INET,typ) as check:
-                try:check.bind((bind if port==ports['port'] else '0.0.0.0',port))
+                try:check.bind((bind if port==ports['port'] and bind!='auto' else '0.0.0.0',port))
                 except OSError:raise Failure('Port HTTP/SIP occupé ; aucune ressource existante arrêtée. Choisir des ports distincts.') from None
         for port in range(ports['rtp_base_port'],ports['rtp_base_port']+3180):
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as check:
@@ -1188,11 +1548,11 @@ m.atomic_json(p,c)
         while time.monotonic()<deadline:
             status=self.read_status()
             if (self.backend.status() and status and status.get('sampled_at',0)>=minimum_sample and status.get('version')==manifest['version'] and status.get('build_id')==manifest['source_revision']
-                and status.get('pjsip_version')=='2.16' and status.get('controller_connected') is True and
+                and status.get('pjsip_version')==expected_pjsip(manifest) and status.get('controller_connected') is True and
                 (not adopted or status.get('wss_connected') is True) and
                 len([a for a in status.get('accounts',[]) if a.get('registration_code')==200 and a.get('registration_active') is True])>=expected_accounts):
                 try:
-                    host=previous_cfg.get('bind','127.0.0.1');scheme='https' if previous_cfg.get('tls_cert') else 'http'
+                    host=previous_cfg.get('bind','127.0.0.1');host='127.0.0.1' if host in ('auto','0.0.0.0','::') else host;scheme='https' if previous_cfg.get('tls_cert') else 'http'
                     connection=http.client.HTTPSConnection(host,previous_cfg.get('port',18441),context=ssl.create_default_context(cafile=self.data_path(previous_cfg['tls_cert'])),timeout=3) if scheme=='https' else http.client.HTTPConnection(host,previous_cfg.get('port',18441),timeout=3)
                     connection.request('GET','/login');response=connection.getresponse();response.read();connection.close()
                     if response.status==200:
@@ -1258,6 +1618,7 @@ exit 0
             target.chmod(0o644);ca=str(target)
         self.settings.update({'schema':1,'backend':self.args.backend,'instance':self.args.instance,'source':source.base,
                 'public_key':str(key),'distribution_ca':ca,'sequence':manifest['sequence'],'release':manifest,
+                'accepted_catalog_sha256':catalog_fingerprint(manifest),
                 'last_update':dt.datetime.now(dt.timezone.utc).isoformat()})
         atomic(self.settings_path,self.settings)
 
@@ -1266,7 +1627,8 @@ exit 0
         state=private_json(state_path) if state_path.exists() else {}
         manifest=source.manager_manifest(folder,state.get('sequence',0))
         if state.get('sequence')==manifest['sequence']:
-            need(state.get('sha256')==manifest['manager_sha256'],'Gestionnaire différent sous une séquence déjà acceptée.')
+            need(state.get('sha256')==manifest['manager_sha256'] and state.get('source_revision')==manifest['source_revision'],
+                 'Gestionnaire différent sous une séquence déjà acceptée.')
         current=Path(__file__)
         if digest(current)==manifest['manager_sha256']:
             qualified=current
@@ -1316,6 +1678,7 @@ exit 0
             source=self.source()
             platform_key=self.platform_key() if self.args.backend=='native' else None
             manifest=source.manifest(folder,self.settings.get('sequence',0))
+            check_catalog_sequence(self.settings,manifest)
             if getattr(self.args,'requested_version',None):need(manifest['version']==self.args.requested_version,'Version demandée différente du manifeste signé actuel.')
             self.progress(2,'Architecture et manifeste signé vérifiés')
             installed=self.settings.get('release',{})
@@ -1328,7 +1691,9 @@ exit 0
                     if self.args.check:
                         print('CONTRÔLE OK : installation courante vérifiée ; aucun changement.')
                         return 'CHECK_OK'
-                    self.settings.update({'sequence':manifest['sequence'],'release':manifest});atomic(self.settings_path,self.settings)
+                    self.settings.update({'sequence':manifest['sequence'],'release':manifest,
+                                          'accepted_catalog_sha256':catalog_fingerprint(manifest)})
+                    atomic(self.settings_path,self.settings)
                     print('DÉJÀ INSTALLÉ : contrôles effectués, aucun artefact téléchargé, identité et comptes conservés.')
                     return 'VERIFIED_SUCCESS'
             if self.args.backend=='native':
@@ -1376,9 +1741,7 @@ exit 0
             state={'phase':'prepared','settings_before':json.loads(json.dumps(self.settings)),'target':manifest,'prepared':str(prepared) if self.args.backend=='native' else prepared,'previous':self.previous,'original':original,'expected_accounts':expected,'initial_install':original is None or initial_recovery,'initial_generated':bool(created and not self.args.password_file) or bool(prior_state.get('initial_generated'))}
             atomic(self.state_path,state)
             try:
-                self.drain(manifest)
-                if self.backend.status():self.backend.stop()
-                self.frozen=None
+                self.stop_if_idle(manifest)
                 state['phase']='stopped';atomic(self.state_path,state)
                 backup=self.backup();state.update({'phase':'backed_up','backup':str(backup)});atomic(self.state_path,state)
                 self.progress(5,'Sauvegarde vérifiée et appels terminés')
@@ -1390,6 +1753,7 @@ exit 0
                 self.retire_legacy_credentials()
                 self.install_command();self.save_settings(source,manifest)
                 state['phase']='success';atomic(self.state_path,state)
+                self.refresh_workers()
                 self.progress(7,'Interface et connexion Controller vérifiées')
                 self.summary(manifest,status,created)
                 return 'VERIFIED_SUCCESS'
@@ -1401,6 +1765,7 @@ exit 0
                 (self.data/'.update-request.json').unlink(missing_ok=True)
                 if state['phase'] in ('stopped','backed_up','started') and self.previous:
                     if backup:self.verify_backup(backup)
+                    self.stop_if_idle(manifest)
                     self.backend.restore(self.previous)
                     need(self.backend.status()==self.previous.get('was_running',True),'Échec de reprise de l’état précédent ; données et sauvegarde conservées.')
                     # Restore the captured historical service; never certify its old
@@ -1410,7 +1775,7 @@ exit 0
                     state['phase']='rolled_back';state['rollback_network_profile_certified']=False;atomic(self.state_path,state)
                     print('RETOUR À LA VERSION PRÉCÉDENTE : état de service initial rétabli, données et sauvegarde conservées.')
                 elif not self.previous and state['phase'] in ('backed_up','started'):
-                    self.backend.stop()
+                    self.stop_if_idle(manifest)
                     if self.args.backend=='docker':self.backend.remove_network()
                     state['phase']='failed_initial';atomic(self.state_path,state)
                 raise
@@ -1423,7 +1788,7 @@ exit 0
         print('\nWIFX Voice Probe Agent\n'+('Installation terminée.' if created else 'Mise à jour vérifiée.'))
         print('Version : '+manifest['version']+'\nÉtat : ACTIF\nController : '+cfg['controller_url'])
         if getattr(self,'launcher',None):print('Gestion : sudo '+self.launcher)
-        print('Interface : '+scheme+'://'+cfg.get('bind','127.0.0.1')+':'+str(cfg.get('port',18441)))
+        print('Interface : '+scheme+'://'+('127.0.0.1' if cfg.get('bind')=='auto' else cfg.get('bind','127.0.0.1'))+':'+str(cfg.get('port',18441)))
         if created and self.password and not self.args.non_interactive:
             with open('/dev/tty','w') as terminal:
                 terminal.write('\nUtilisateur : admin\nMot de passe : '+self.password+'\nConservez ces identifiants ; ce mot de passe ne sera pas réaffiché.\n');terminal.flush()
@@ -1440,9 +1805,16 @@ exit 0
         for key,label in fields.items():print(label+' : '+str(status.get(key)))
         accounts=status.get('accounts',[])
         print('Service : '+('ACTIF' if running else 'INACTIF')+'\nComptes SIP : '+str(len(accounts))+' ; enregistrés : '+str(sum(a.get('registration_active') is True and a.get('registration_code')==200 for a in accounts)))
-        cfg=private_json(self.cfg);print('Interface : '+('https' if cfg.get('tls_cert') else 'http')+'://'+cfg.get('bind','127.0.0.1')+':'+str(cfg.get('port',18441)))
+        cfg=private_json(self.cfg);print('Interface : '+('https' if cfg.get('tls_cert') else 'http')+'://'+('127.0.0.1' if cfg.get('bind')=='auto' else cfg.get('bind','127.0.0.1'))+':'+str(cfg.get('port',18441)))
         print('Dernière mise à jour : '+str(self.settings.get('last_update','historique/non gérée')))
         if self.args.action=='diagnose':
+            if self.args.backend=='docker':
+                for remote in (True,False):
+                    worker=DockerWorker(self,remote)
+                    item=worker.inspect()
+                    if item:
+                        generation='conforme' if item['Image'] in self.settings['release']['docker']['image_ids'] else 'autre génération'
+                        print(worker.role+' : '+('actif' if item['State']['Running'] else 'inactif')+', image '+generation)
             print('Stockage disponible : '+str(shutil.disk_usage(self.data).free)+' octets ; protocole maintenance : '+str(status.get('maintenance',{}).get('protocol','absent')))
             if self.settings.get('previous'):self.verify_backup(self.settings['previous']['backup']);print('Dernière sauvegarde : INTÈGRE')
         return 'STATUS_OK'
@@ -1459,27 +1831,38 @@ exit 0
         except sqlite3.Error:
             raise Failure('État des rapports illisible : version actuelle conservée.') from None
 
+    def assert_rollback_network_compatibility(self, target):
+        cfg=private_json(self.cfg)
+        if cfg.get('bind')!='auto' and 'management_allowed_networks' not in cfg:return
+        version=re.fullmatch(r'0\.9-([0-9]{3})',str(target.get('version','')))
+        need(version is not None and int(version.group(1))>=28,
+             'Rollback refusé : la version cible ne prend pas en charge le bind automatique ou les ACL locales actuelles. Configuration et service conservés ; ne pas supprimer une restriction de sécurité pour forcer le retour.')
+
     def rollback(self):
         previous=self.settings.get('previous');need(previous and previous.get('backend'),'Aucune version précédente qualifiée disponible.')
         need(previous.get('release',{}).get('data_schema')==1 and self.settings['release'].get('rollback_compatible') is True,
              'Retour de schéma non qualifié ; aucune restauration destructive.')
+        self.assert_rollback_network_compatibility(previous['release'])
         self.verify_backup(previous['backup']);self.previous=self.backend.capture();proof=self.persistent_proof()
         current=self.settings['release'];expected=self.expected_accounts()
         state={'phase':'prepared','settings_before':json.loads(json.dumps(self.settings)),'previous':self.previous,'target':previous['release'],'operation':'rollback'}
         atomic(self.state_path,state)
         try:
-            self.drain(current);self.assert_legacy_rollback_reports(previous['release']);self.backend.stop();self.frozen=None
+            self.stop_if_idle(current,lambda:self.assert_legacy_rollback_reports(previous['release']))
             state['phase']='stopped';atomic(self.state_path,state)
             backup=self.backup();state.update({'phase':'backed_up','backup':str(backup)});atomic(self.state_path,state)
             started=time.time();self.backend.restore(previous['backend']);state['phase']='started';atomic(self.state_path,state)
             self.verify(previous['release'],expected,minimum_sample=started)
             need(self.persistent_proof()==proof,'Données modifiées pendant le rollback ; reprise suspendue.')
+            if current.get('sequence') == self.settings.get('sequence'):
+                self.settings.setdefault('accepted_catalog_sha256', catalog_fingerprint(current))
             self.settings['release']=previous['release'];self.settings['previous']=None
             self.settings['last_update']=dt.datetime.now(dt.timezone.utc).isoformat();atomic(self.settings_path,self.settings)
             state['phase']='rollback_success';atomic(self.state_path,state)
         except BaseException:
             if self.frozen:self.backend.thaw(self.frozen);self.frozen=None
             if state['phase'] in ('stopped','backed_up','started'):
+                self.stop_recovery_target(state)
                 self.backend.restore(self.previous);self.verify(current,expected)
                 state['phase']='rollback_failed_current_restored';atomic(self.state_path,state)
             raise
@@ -1492,7 +1875,8 @@ exit 0
         state=private_json(self.state_path)
         if state.get('phase') in ('prepared','stopped','backed_up','started'):
             if not state.get('previous'):
-                if self.backend.status():self.backend.stop()
+                self.stop_recovery_target(state)
+                (self.data/'.update-request.json').unlink(missing_ok=True)
                 if self.args.backend=='docker':self.backend.remove_network()
                 if 'settings_before' in state:
                     self.settings=state['settings_before']
@@ -1505,8 +1889,8 @@ exit 0
             if state.get('phase')=='prepared' and state['previous'].get('was_running',True):
                 if not self.backend.status():self.backend.restore(state['previous'])
             if state.get('phase') in ('stopped','backed_up','started'):
+                self.stop_recovery_target(state)
                 if state.get('operation')=='configure' and state.get('backup'):
-                    self.backend.stop()
                     owner=self.cfg.stat()
                     with tarfile.open(Path(state['backup'])/'persistent.tar.gz') as archive:
                         old_config=json.load(archive.extractfile('config.json'))
@@ -1540,7 +1924,7 @@ exit 0
                     with open('/dev/tty','w'):pass
                 except OSError:raise Failure('Terminal interactif requis pour remettre le nouveau mot de passe.') from None
                 password=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789') for _ in range(28))
-            need(16<=len(password)<=200,'Mot de passe de16à200 caractères requis.')
+            need(16<=len(password)<=200,'Mot de passe de 16 à 200 caractères requis.')
             import hashlib
             salt=secrets.token_bytes(16);h=hashlib.scrypt(password.encode(),salt=salt,n=16384,r=8,p=1,dklen=32)
             updated['local_password_hash']='scrypt$16384$8$1$'+salt.hex()+'$'+h.hex();updated.pop('local_password',None)
@@ -1552,18 +1936,21 @@ exit 0
                 url=https_url(self.args.controller);updated.update({'controller_url':url,'wss_url':'wss://'+urllib.parse.urlsplit(url).netloc+'/ws','token':'','adoption_state':'unconfigured'})
                 updated.pop('credential_ack_pending',None);updated.pop('metadata_authority',None)
             if self.args.bind:
-                ip=ipaddress.ip_address(self.args.bind)
-                need(ip.version==4 and not ip.is_unspecified and (ip.is_private or ip.is_loopback),'Adresse administrative privée IPv4 ou loopback requise.')
-                updated['bind']=str(ip)
+                if self.args.bind != 'auto':
+                    ip=ipaddress.ip_address(self.args.bind)
+                    need(ip.version==4 and not ip.is_unspecified and (ip.is_private or ip.is_loopback),'Adresse administrative privée IPv4 ou loopback requise.')
+                updated['bind']=self.args.bind
             for option,key in [('--port','port'),('--sip-port','sip_port'),('--rtp-base-port','rtp_base_port')]:
                 if option in self.args.provided:
                     value=getattr(self.args,key);need(value and 1024<=value<=(62000 if key=='rtp_base_port' else 65535),'Port hors limites.');updated[key]=value
         self.previous=self.backend.capture();need(self.previous,'Service Agent existant requis.')
-        expected=self.expected_accounts() if updated.get('controller_url')==old.get('controller_url') else 0
-        state={'phase':'prepared','previous':self.previous,'settings_before':json.loads(json.dumps(self.settings)),'operation':'configure'}
+        same_controller=updated.get('controller_url')==old.get('controller_url')
+        expected=self.expected_accounts() if same_controller else 0
+        state={'phase':'prepared','previous':self.previous,'settings_before':json.loads(json.dumps(self.settings)),
+               'operation':'configure','expected_accounts':expected}
         atomic(self.state_path,state);owner=self.cfg.stat()
         try:
-            self.drain(self.settings['release']);self.backend.stop();self.frozen=None
+            self.stop_if_idle(self.settings['release'])
             state['phase']='stopped';atomic(self.state_path,state)
             backup=self.backup();state.update({'phase':'backed_up','backup':str(backup)});atomic(self.state_path,state)
             atomic(self.cfg,updated);os.chown(self.cfg,owner.st_uid,owner.st_gid)
@@ -1574,8 +1961,11 @@ exit 0
         except BaseException:
             if self.frozen:self.backend.thaw(self.frozen);self.frozen=None
             if state['phase'] in ('stopped','backed_up','started'):
-                self.backend.stop();atomic(self.cfg,old);os.chown(self.cfg,owner.st_uid,owner.st_gid);self.backend.restore(self.previous)
-                self.verify(self.settings['release'],self.expected_accounts())
+                self.stop_if_idle(self.settings['release']);atomic(self.cfg,old);os.chown(self.cfg,owner.st_uid,owner.st_gid)
+                restarted_after=time.time();self.backend.restore(self.previous)
+                # A network outage can outlive the first health check. Reuse
+                # the count verified before stopping the same installation.
+                self.verify(self.settings['release'],expected if same_controller else self.expected_accounts(),minimum_sample=restarted_after)
                 state['phase']='configuration_failed_previous_restored';atomic(self.state_path,state)
             raise
         finally:(self.data/'.update-request.json').unlink(missing_ok=True)
@@ -1600,23 +1990,16 @@ exit 0
                 need('WIFX Voice Probe' in timer.read_text(),'Timer homonyme inconnu ; aucune modification.')
                 command(['systemctl','disable','--now',name+'.timer'])
         else:
-            engine=self.backend.engine;container='voiceprobe-agent-updater-'+self.args.instance
-            current=engine.call('GET','/containers/'+container+'/json')
+            engine=self.backend.engine;worker=DockerWorker(self,False)
+            current=worker.inspect()
+            if enable:
+                declaration=self.settings['release']['docker']
+                image=engine.call('GET','/images/'+urllib.parse.quote(declaration['reference'],safe='')+'/json')
+                need(image and image['Id'] in declaration['image_ids'],'Image de gestion locale manquante ; aucun pull implicite.')
             if current:
-                labels=current['Config'].get('Labels') or {}
-                need(labels.get('net.wifx.project')=='voiceprobe-agent-updater' and labels.get('net.wifx.instance')==self.args.instance,
-                     'Planificateur homonyme étranger ; aucune modification.')
                 if current['State']['Running']:engine.call('POST','/containers/'+current['Id']+'/stop?t=30')
                 engine.call('DELETE','/containers/'+current['Id']+'?v=false&force=false')
-            if enable:
-                declaration=self.settings['release']['docker'];image=engine.call('GET','/images/'+urllib.parse.quote(declaration['reference'],safe='')+'/json')
-                need(image and image['Id'] in declaration['image_ids'],'Image de gestion locale manquante ; aucun pull implicite.')
-                root=str(safe_directory(self.args.data_root));config={'Image':image['Id'],'User':'0:0','Entrypoint':['python3'],
-                  'Cmd':[str(self.code/'admin/manage.py'),'watch','--strict','--backend','docker','--data-root',root,'--instance',self.args.instance,'--at',self.args.at],
-                  'Labels':{'net.wifx.project':'voiceprobe-agent-updater','net.wifx.instance':self.args.instance},
-                  'HostConfig':{'NetworkMode':'host','RestartPolicy':{'Name':'unless-stopped'},'Binds':['/var/run/docker.sock:/var/run/docker.sock:rw',root+':'+root+':rw',root+':/var/lib/voiceprobe:rw'],
-                    'SecurityOpt':['no-new-privileges:true'],'LogConfig':{'Type':'json-file','Config':{'max-size':'5m','max-file':'3'}}}}
-                result=engine.call('POST','/containers/create?name='+container,config);engine.call('POST','/containers/'+result['Id']+'/start')
+            if enable:worker.create(image['Id'],self.args.at)
         atomic(self.code/'schedule.json',{'enabled':enable,'at_utc':self.args.at})
         print('Mises à jour planifiées '+('ACTIVÉES à '+self.args.at+' UTC' if enable else 'DÉSACTIVÉES')+' ; aucun autre service modifié.')
         return 'STATUS_OK'
@@ -1686,19 +2069,36 @@ exit 0
             path.write_text('[Unit]\nDescription=WIFX Voice Probe remote request\n[Path]\nPathExists='+str(self.data/'.remote-update-request.json')+'\nUnit='+name+'.service\n[Install]\nWantedBy=multi-user.target\n')
             service.chmod(0o644);path.chmod(0o644);command(['systemctl','daemon-reload']);command(['systemctl','enable','--now',name+'.path'])
         else:
-            engine=self.backend.engine;name='voiceprobe-agent-remote-updater-'+self.args.instance;current=engine.call('GET','/containers/'+name+'/json')
+            worker=DockerWorker(self,True)
+            current=worker.inspect()
             if current:
-                need((current['Config'].get('Labels') or {}).get('net.wifx.project')=='voiceprobe-agent-remote-updater','Conteneur de maintenance homonyme étranger.')
-                if not current['State']['Running']:engine.call('POST','/containers/'+current['Id']+'/start')
+                if not current['State']['Running']:
+                    need(worker.engine.call('POST','/containers/'+current['Id']+'/start') is not None,
+                         'Relais de maintenance Docker absent.')
             else:
-                root=str(safe_directory(self.args.data_root));image=self.backend.capture()['local_image_id']
-                config={'Image':image,'User':'0:0','Healthcheck':{'Test':['NONE']},'Entrypoint':['python3'],'Cmd':[str(self.code/'admin/manage.py'),'remote-watch','--strict','--backend','docker','--data-root',root,'--instance',self.args.instance],
-                  'Labels':{'net.wifx.project':'voiceprobe-agent-remote-updater','net.wifx.instance':self.args.instance},
-                  'HostConfig':{'NetworkMode':'host','RestartPolicy':{'Name':'unless-stopped'},'Binds':['/var/run/docker.sock:/var/run/docker.sock:rw',root+':'+root+':rw'],'SecurityOpt':['no-new-privileges:true'],'LogConfig':{'Type':'json-file','Config':{'max-size':'5m','max-file':'3'}}}}
-                value=engine.call('POST','/containers/create?name='+name,config);engine.call('POST','/containers/'+value['Id']+'/start')
+                image=self.backend.capture()['local_image_id']
+                need(image in self.settings['release']['docker']['image_ids'],'Image de gestion non qualifiée.')
+                worker.create(image)
         atomic(self.data/'.remote-update-enabled.json',{'protocol':1,'backend':self.args.backend},0o644)
         print('Maintenance distante activée : uniquement les distributions signées du canal déjà configuré.')
         return 'STATUS_OK'
+
+    def refresh_workers(self):
+        if self.args.backend!='docker' or not self.settings.get('previous'):return
+        prior=self.settings['previous']
+        previous=prior['backend'].get('local_image_id')
+        try:
+            active=self.backend.inspect()
+            need(active and active['State']['Running']
+                 and active['Image'] in self.settings['release']['docker']['image_ids']
+                 and previous in prior.get('release',{}).get('docker',{}).get('image_ids',[]),
+                 'Origine des auxiliaires différente de la transition vérifiée.')
+            for remote in (True,False):
+                DockerWorker(self,remote).refresh(previous,active['Image'])
+        except (Failure,OSError,ValueError,KeyError,TypeError):
+            # Never roll back a verified probe because a separate worker was
+            # deliberately stopped or is outside the supported contract.
+            print('Relève des auxiliaires Docker à contrôler avec diagnose. Aucun arrêt forcé.',flush=True)
 
     def remote_watch(self):
         need(self.args.backend=='docker','Worker réservé aux instances Docker gérées.')
@@ -1708,6 +2108,9 @@ exit 0
             time.sleep(2)
 
     def execute(self):
+        if self.args.action in ('watch','remote-watch') and os.environ.get('VP_WORKER_REPLACES'):
+            need(self.args.backend=='docker','Relève réservée aux auxiliaires Docker.')
+            DockerWorker(self,self.args.action=='remote-watch').take_over(os.environ['VP_WORKER_REPLACES'])
         if self.args.action=='watch':return self.watch()
         if self.args.action=='remote-watch':return self.remote_watch()
         if self.args.action in ('status','diagnose'):return self.report_status()

@@ -96,6 +96,7 @@ class ConfigurationTest(unittest.TestCase):
         call.dtmf_frame = "numeric-v2"
         call.dtmf_expected = None
         call.audio_phase_started = True
+        call.network_settings = None
         call.network_peer = None
         call.network_started = set()
         call._start_network_diagnostic = Mock(side_effect=lambda method: call.network_started.add(method))
@@ -176,6 +177,18 @@ class ConfigurationTest(unittest.TestCase):
         self.assertEqual(self.original.registration_code, 200)
         self.assertEqual(self.a.cfg["administrative"]["site"], "Genève")
         self.assertEqual(self.original.config["max_calls"], 2)
+
+    def test_registration_refresh_keeps_a_margin_on_creation_and_reconfiguration(self):
+        new = copy.deepcopy(self.config)
+        new["accounts"][0]["transport"] = "tcp"
+        self.a.apply_config(new)
+        self.assertIs(self.original, self.a.accounts[1])
+        self.assertEqual(len(self.original.modified), 1)
+        for account in (self.original.created[0], self.original.modified[0]):
+            self.assertEqual(account.regConfig.timeoutSec, 60)
+            self.assertEqual(account.regConfig.delayBeforeRefreshSec, 15)
+            self.assertEqual(account.regConfig.retryIntervalSec, 5)
+            self.assertEqual(account.regConfig.firstRetryIntervalSec, 1)
 
     def test_sip_auth_change_modifies_the_existing_account(self):
         new = copy.deepcopy(self.config)

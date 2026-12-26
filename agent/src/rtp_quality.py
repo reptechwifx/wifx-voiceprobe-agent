@@ -60,6 +60,7 @@ class ReceiverQuality:
         self.audio_baseline = None
         self.audio_interval_index = None
         self.network_buckets = {}
+        self.network_clocks = {}
         self.network_meta = None
 
     def begin_audio_phase(self):
@@ -118,24 +119,51 @@ class ReceiverQuality:
                 raise ValueError('Inconsistent playout states')
         network = observation.get('network')
         if network is not None:
-            if network.get('protocol') != 1 or network.get('method') != 'rtp-sequence-observer-v1' or network.get('bucket_s') != 2 or type(network.get('valid')) is not bool:
+            width = network.get('bucket_s')
+            anchor = network.get('first_packet_utc_ms')
+            if (network.get('protocol') != 1 or network.get('method') != 'rtp-sequence-observer-v1'
+                    or type(width) is not int or width not in (1, 2) or type(network.get('valid')) is not bool
+                    or (anchor is not None and (type(anchor) is not int or not 0 < anchor < 253402300800000))):
                 raise ValueError('Unsupported network observation')
+            if self.network_meta and (width != self.network_meta['bucket_s'] or anchor != self.network_meta.get('first_packet_utc_ms')):
+                raise ValueError('Network clock or interval changed')
             origin = network.get('origin_delta_ms')
             if isinstance(origin, bool) or not isinstance(origin, (int, float)) or not math.isfinite(origin) or abs(origin) > 605000:
                 raise ValueError('Invalid network origin')
             changes = network.get('changes')
             segments = network.get('segments')
-            if not isinstance(changes, list) or len(changes) > MAX_INTERVALS or not isinstance(segments, list) or len(segments) > 16:
+            capacity = 640 // width
+            if not isinstance(changes, list) or len(changes) > capacity or not isinstance(segments, list) or len(segments) > 16:
                 raise ValueError('Invalid network bounds')
             for row in changes:
-                if not isinstance(row, list) or len(row) != 12 or any(type(v) is not int or v < 0 or v > 1_000_000 for v in row) or row[0] >= MAX_INTERVALS:
+                if not isinstance(row, list) or len(row) != 12 or any(type(v) is not int or v < 0 or v > 1_000_000 for v in row) or row[0] >= capacity:
                     raise ValueError('Invalid network bucket')
                 if row[2] + row[3] != row[1] or row[5] + row[6] + row[7] != row[4]:
                     raise ValueError('Inconsistent network bucket')
             for segment in segments:
                 if not isinstance(segment, dict) or any(k not in segment for k in ('id', 'ssrc', 'start_s', 'end_s', 'first_seq', 'last_seq')):
                     raise ValueError('Invalid network segment')
+            clocks = network.get('clock_changes')
+            if clocks is not None:
+                if not isinstance(clocks, list) or len(clocks) != len(changes) or width != 1:
+                    raise ValueError('Invalid RTP clock bounds')
+                clock_states = {1: 'continuous', 2: 'discontinuity', 3: 'unavailable'}
+                readings = {}
+                for row, reading in zip(changes, clocks):
+                    if (not isinstance(reading, list) or len(reading) != 4 or any(type(v) is not int for v in reading)
+                            or reading[0] != row[0] or not 0 <= reading[1] < 253402300800000
+                            or not 0 <= reading[2] < 1000 or reading[3] not in clock_states
+                            or (not reading[1] and reading[3] != 3)):
+                        raise ValueError('Invalid RTP clock sample')
+                    readings[row[0]] = {
+                        'first_packet_utc_ms': reading[1] or None,
+                        'first_packet_offset_ms': reading[2],
+                        'utc_status': clock_states[reading[3]],
+                    }
+                self.network_clocks.update(readings)
             self.network_meta = {k: network[k] for k in ('protocol', 'method', 'bucket_s', 'valid', 'out_of_window', 'origin_delta_ms', 'segments')}
+            if anchor is not None:
+                self.network_meta['first_packet_utc_ms'] = anchor
             for row in changes:
                 self.network_buckets[row[0]] = row
         end = observation['elapsed_ms']
@@ -223,14 +251,16 @@ class ReceiverQuality:
                 'playout': playout, 'jitter_ms_mean': interval['jitter_ms_mean']})
         if self.network_meta:
             rows = list(self.network_buckets.values())
+            width = self.network_meta['bucket_s']
             result['network_timeline'] = {**self.network_meta,
                 'scope': 'RTP reçu, tous payload types ; pertes attribuées au paquet révélant le trou de séquence',
                 'audio_start_observed_s': round(self.audio_baseline[3] / 1000, 3) if self.audio_baseline else None,
                 'received_unique': sum(row[1] for row in rows), 'missing_final': sum(row[4] for row in rows),
                 'expected': sum(row[1] + row[4] for row in rows),
-                'intervals': [{'offset_s': round(row[0] * 2 + self.network_meta['origin_delta_ms'] / 1000, 3),
-                    'duration_s': 2, 'received_unique': row[1], 'audio_received': row[2], 'other_received': row[3],
+                'intervals': [{'offset_s': round(row[0] * width + self.network_meta['origin_delta_ms'] / 1000, 3),
+                    'duration_s': width, 'received_unique': row[1], 'audio_received': row[2], 'other_received': row[3],
                     'missing_final': row[4], 'audio_missing': row[5], 'other_missing': row[6], 'mixed_missing': row[7],
-                    'gap_recovered': row[8], 'reordered': row[9], 'duplicates': row[10], 'segment': row[11]}
+                    'gap_recovered': row[8], 'reordered': row[9], 'duplicates': row[10], 'segment': row[11],
+                    **self.network_clocks.get(row[0], {})}
                     for row in sorted(rows)]}
         return result

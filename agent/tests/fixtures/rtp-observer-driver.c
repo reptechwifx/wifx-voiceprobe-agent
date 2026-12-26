@@ -12,6 +12,15 @@ typedef uint32_t pj_uint32_t;typedef uint64_t pj_uint64_t;typedef uint16_t pj_ui
 typedef int16_t pj_int16_t;typedef int32_t pj_int32_t;typedef int64_t pj_int64_t;
 typedef struct {uint64_t u64;} pj_timestamp;typedef size_t pj_size_t;typedef int pj_status_t;
 #define PJ_SUCCESS 0
+typedef struct {long sec; long msec;} pj_time_val;
+static uint64_t now_us;
+static int clock_adjust_ms;
+static int pj_gettimeofday(pj_time_val *v) {
+    int64_t utc=INT64_C(1797999999123)+(int64_t)(now_us/1000)+clock_adjust_ms;
+    if (clock_adjust_ms==INT32_MIN) return 1;
+    v->sec=(long)(utc/1000); v->msec=(long)(utc%1000);
+    return PJ_SUCCESS;
+}
 #define PJ_ENOTSUP 1
 #define PJ_ETOOSMALL 2
 #define PJ_EPENDING 3
@@ -23,7 +32,7 @@ typedef struct {uint64_t u64;} pj_timestamp;typedef size_t pj_size_t;typedef int
 #define pj_bzero(p,n) memset(p,0,n)
 #define pj_ntohl ntohl
 #define pj_ntohs ntohs
-static uint64_t now_us, frequency_hz=1000000;
+static uint64_t frequency_hz=1000000;
 static int pj_get_timestamp_freq(pj_timestamp *t){t->u64=frequency_hz;return 0;}
 static int pj_get_timestamp(pj_timestamp *t){t->u64=now_us;return 0;}
 static void pj_mutex_lock(void *m){(void)m;}
@@ -39,6 +48,7 @@ int main(void){
   if(command=='p'||command=='e'){
    assert(scanf("%u %u %lf %u",&seq,&ts,&arrival,&ssrc)==4);now_us=(uint64_t)(arrival*1000+.5);pj_timestamp at={now_us};pjmedia_rtp_hdr hdr={command=='p'?8u:101u,htonl(ts),htonl(ssrc),htons((uint16_t)seq)};vp_rx(&stream.base,&hdr,&at);
   }else if(command=='c') {unsigned long long hz;assert(scanf("%llu",&hz)==1);frequency_hz=hz;}else if(command=='j') {printf("{\"jitter_ms\":%.9f,\"last_transit_ms\":%.9f}\n",observer.jitter,observer.last_transit);}
+  else if(command=='w') {assert(scanf("%d",&clock_adjust_ms)==1);}
   else if(command=='f') {assert(scanf("%u %u",&type,&frames)==2);vp_playout(&stream.base,(char)type,frames);}
   else if(command=='s') {assert(scanf("%lf",&arrival)==1);now_us=(uint64_t)(arrival*1000+.5);int status=pjmedia_stream_voiceprobe(&stream,buffer,sizeof(buffer));if(status==0)puts(buffer);else printf("{\"pending\":%d}\n",status);}
  }

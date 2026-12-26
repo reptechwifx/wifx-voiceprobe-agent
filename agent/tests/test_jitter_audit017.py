@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -98,9 +99,19 @@ class JitterAudit017Test(unittest.TestCase):
 
     def test_pjsip_pinned_clock_conversion_overflow(self):
         source = ROOT/'var/controller-beta012-lab/pjproject-2.16/pjmedia/src/pjmedia/rtcp.c'
-        if not source.exists():
+        if archive := os.environ.get('VP_PJSIP_216_ARCHIVE'):
+            # The historical 2.16 expression is the incident reproducer. The
+            # current patched 2.18 source is tested independently.
+            with Path(archive).open('rb') as fp:
+                self.assertEqual(hashlib.file_digest(fp,'sha256').hexdigest(),
+                                 '3af2e481d51aaa095897820fa2ee26c30e530590c6ca56d23e4133bbdad369eb')
+                fp.seek(0)
+                with tarfile.open(fileobj=fp,mode='r:gz') as project:
+                    code = project.extractfile('pjproject-2.16/pjmedia/src/pjmedia/rtcp.c').read().decode()
+        elif source.exists():
+            code = source.read_bytes().decode()
+        else:
             self.skipTest('Pinned PJSIP source required for forensic reproduction')
-        code = source.read_text()
         expression = 'ts.u64 = ts.u64 * sess->clock_rate / sess->ts_freq.u64;'
         self.assertIn(expression, code)
         # Compile the actual source expression; compare to arbitrary precision
@@ -122,7 +133,7 @@ class JitterAudit017Test(unittest.TestCase):
         self.assertEqual(expected[1]-expected[0],320)
         self.assertNotEqual(actual[1]-actual[0],320)
         self.results.append({'case':'pjsip_clock_multiplication_overflow',
-                             'source_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),
+                             'source_sha256':hashlib.sha256(code.encode()).hexdigest(),
                              'uptime_days':boundary/1e9/86400,'actual_ticks':actual,
                              'expected_ticks':expected,'production_incident_attribution':'unproven'})
 

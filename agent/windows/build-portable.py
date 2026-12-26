@@ -24,8 +24,8 @@ def main():
     p.add_argument('--console', action='store_true')
     p.add_argument('--expected-provisioning-spki-sha256')
     args = p.parse_args()
-    if sys.platform != 'win32' or struct.calcsize('P') != 8 or sys.version_info[:2] != (3, 13):
-        raise ValueError('Python Windows 3.13 x64 requis ; aucun remplacement de l’ABI.')
+    if sys.platform != 'win32' or struct.calcsize('P') != 8 or sys.version_info[:3] != (3, 14, 11):
+        raise ValueError('Python Windows 3.14.11 x64 requis ; aucun remplacement de l’ABI.')
     if args.output.exists():
         raise ValueError('Destination existante refusée.')
     root = Path(__file__).resolve().parents[2]

@@ -8,7 +8,12 @@ from pathlib import Path
 def validate_binding(directory, project):
     directory, project = Path(directory), Path(project)
     metadata = json.loads((directory / 'binary.json').read_text(encoding='utf-8'))
+    lock = json.loads((project/'agent/installer/compatibility.json').read_text(encoding='utf-8'))
     expected = {
+        'pjsip': lock['pjsip_version'],
+        'pjsip_revision': lock['pjsip_revision'],
+        'source_sha256': lock['pjsip_source_sha256'],
+        'python': '3.14.11', 'python_abi': 'cp314',
         'rtp_observer_protocol': 2,
         'rtp_playout_distribution_protocol': 2,
         'rtcp_arithmetic': 'vp-rtcp-safe-v1',

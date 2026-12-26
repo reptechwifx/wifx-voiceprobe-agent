@@ -113,6 +113,55 @@ class ReceiverPrecisionTest(unittest.TestCase):
         self.assertEqual([(p['offset_s'], p['missing_final']) for p in network['intervals']], [(0, 0), (2, 0), (4, 0)])
         self.assertEqual((network['intervals'][2]['gap_recovered'], network['intervals'][2]['duplicates']), (1, 1))
 
+    def test_one_second_network_windows_keep_the_original_wall_clock_and_legacy_width(self):
+        raw = self.observe('p 1 100 1000 7\np 2 260 1020 7\np 4 420 2010 7\ns 2020\n')[0]
+        snap = ReceiverQuality().add(raw, 'PCMA/8000').snapshot('PCMA/8000')['network_timeline']
+        self.assertEqual(snap['first_packet_utc_ms'], 1798000000123)
+        self.assertEqual([(x['offset_s'], x['duration_s'], x['missing_final']) for x in snap['intervals']],
+                         [(0, 1, 0), (1, 1, 1)])
+        raw['network'].pop('first_packet_utc_ms')
+        raw['network'].pop('clock_changes')
+        raw['network']['bucket_s'] = 2
+        old = ReceiverQuality().add(raw, 'PCMA/8000').snapshot('PCMA/8000')['network_timeline']
+        self.assertNotIn('first_packet_utc_ms', old)
+        self.assertEqual([x['offset_s'] for x in old['intervals']], [0, 2])
+
+    def test_wall_clock_steps_never_move_rtp_counts_or_an_earlier_late_correction(self):
+        data = ('p 1 100 1000 7\np 3 420 1050 7\ns 1060\n'
+                'p 4 580 2012 7\nw 3375\np 5 740 2032 7\ns 2040\n'
+                'p 6 900 3024 7\np 2 260 3045 7\ns 3060\n'
+                'w -2500\np 7 1060 4017 7\np 8 1220 4037 7\ns 4040\n')
+        quality = ReceiverQuality()
+        for raw in self.observe(data):
+            quality.add(raw, 'PCMA/8000')
+        result = quality.snapshot('PCMA/8000')['network_timeline']
+        self.assertEqual((result['received_unique'], result['missing_final']), (8, 0))
+        rows = result['intervals']
+        self.assertEqual([r['offset_s'] for r in rows], [0, 1, 2, 3])
+        self.assertEqual(rows[2]['gap_recovered'], 1)
+        self.assertEqual([r['utc_status'] for r in rows],
+                         ['continuous', 'discontinuity', 'continuous', 'continuous'])
+        self.assertEqual([r['first_packet_offset_ms'] for r in rows], [0, 12, 24, 17])
+        starts = [r['first_packet_utc_ms'] - r['first_packet_offset_ms'] for r in rows]
+        self.assertEqual([s - result['first_packet_utc_ms'] for s in starts], [0, 1000, 5375, 500])
+
+    def test_utc_failure_is_not_an_epoch_or_a_loss_and_recovery_is_local_to_each_bucket(self):
+        raw = self.observe('w -2147483648\np 1 100 1000 7\nw 0\np 2 260 2022 7\ns 2030\n')[0]
+        timeline = ReceiverQuality().add(raw, 'PCMA/8000').snapshot('PCMA/8000')['network_timeline']
+        self.assertNotIn('first_packet_utc_ms', timeline)
+        first, second = timeline['intervals']
+        self.assertIsNone(first['first_packet_utc_ms'])
+        self.assertEqual((first['utc_status'], second['utc_status']), ('unavailable', 'continuous'))
+        self.assertEqual((timeline['received_unique'], timeline['missing_final']), (2, 0))
+
+    def test_optional_native_utc_samples_are_bounded_and_bound_to_the_network_changes(self):
+        raw = self.observe('p 1 100 1000 7\ns 1010\n')[0]
+        for values in ([], [[1, 1000, 0, 1]], [[0, 0, 0, 1]], [[0, 123, 1000, 1]],
+                       [[0, True, 0, 1]], [[0, 1200, 0, 9]], [[0, 253402300800000, 0, 1]]):
+            raw['network']['clock_changes'] = values
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, 'RTP clock'):
+                ReceiverQuality().add(raw, 'PCMA/8000')
+
     def test_network_loss_and_local_buffer_interruption_are_separate_observations(self):
         lost_packet = self.observe('p 1 100 1000 7\np 2 260 1020 7\np 4 580 1060 7\nf 1 200\ns 1070\n')[0]
         network = ReceiverQuality().add(lost_packet, 'PCMA/8000').snapshot('PCMA/8000')['network_timeline']
@@ -140,5 +189,27 @@ class ReceiverPrecisionTest(unittest.TestCase):
         self.assertEqual(len(network['segments']), 2)
         self.assertEqual((result['playout']['missing'], result['playout']['empty'], result['playout']['prefetch']), (18, 10, 10))
         self.assertEqual(result['playout']['lost'], 38)
+
+    def test_capacity_snapshot_has_one_reading_per_window_and_keeps_the_v1_counter_shape(self):
+        # One delayed poll of the entire native buffer, including unused
+        # headroom above the Controller maximum of 300 seconds per call.
+        batch = ''.join('p %d %d %d 7\n' % (i + 1, i * 8000, 1000 + i * 1000) for i in range(640))
+        raw, = self.observe(batch + 's 640011\n')
+        network = raw['network']
+        self.assertEqual(len(network['changes']), 640)
+        self.assertTrue(all(len(row) == 12 for row in network['changes']))
+        self.assertEqual(len(network['clock_changes']), 640)
+        self.assertLess(len(json.dumps(raw)), 524288)
+        report = ReceiverQuality().add(raw, 'PCMA/8000').snapshot('PCMA/8000')['network_timeline']
+        self.assertEqual((report['received_unique'], report['missing_final']), (640, 0))
+        self.assertEqual(len(report['intervals']), 640)
+        for i, point in enumerate(report['intervals']):
+            self.assertEqual((point['utc_status'], point['first_packet_utc_ms'], point['first_packet_offset_ms']),
+                             ('continuous', 1798000000123 + i * 1000, 0))
+
+    def test_clock_threshold_is_inclusive_in_both_directions(self):
+        for jump in (-250, -249, 249, 250):
+            raw, = self.observe('p 1 100 1000 7\nw %d\np 2 260 1020 7\ns 1060\n' % jump)
+            self.assertEqual(raw['network']['clock_changes'][0][3], 2 if abs(jump) >= 250 else 1)
 
 if __name__=='__main__':unittest.main()

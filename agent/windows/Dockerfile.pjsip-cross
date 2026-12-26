@@ -1,7 +1,12 @@
 # Local Marc-Home builder only. Never distributed or run on client Windows.
-FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
+FROM debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update && apt-get install -y --no-install-recommends \
     make gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
     swig python3 ca-certificates unzip file \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
+
+# Une couche propre à la campagne conserve la date réelle de création même
+# lorsque BuildKit réutilise toutes les dépendances du compilateur.
+ARG VP_BUILD_BATCH
+RUN test -n "$VP_BUILD_BATCH" && printf '%s\n' "$VP_BUILD_BATCH" > /build-campaign

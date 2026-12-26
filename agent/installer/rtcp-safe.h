@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Exact integer arithmetic for the pinned PJSIP 2.16 RTCP receiver.
+ * Exact integer arithmetic for the pinned PJSIP 2.18 RTCP receiver.
  * RTP timestamps are modulo 2^32; statistics in pj_math_stat are signed int.
  */
 #ifndef VOICEPROBE_RTCP_SAFE_H

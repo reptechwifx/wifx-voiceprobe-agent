@@ -37,6 +37,8 @@ def package(args):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.https_url(args.source)
+    if args.lab_development and module.github_channel(args.source):
+        raise ValueError('Les paquets LAB exigent un canal isolé.')
     if args.artifact_source and not (module.github_channel(args.source) and module.github_release(args.artifact_source)):
         raise ValueError('Canal ou Release GitHub hors périmètre.')
     args.output.mkdir(parents=True, mode=0o700)
@@ -52,9 +54,14 @@ def package(args):
                     '-signature', str(args.output / 'bootstrap.sig'), str(args.output / 'bootstrap.manifest')], check=True)
     bootstrap = (ROOT / 'agent/installer/bootstrap.sh.in').read_text().replace(
         '@SOURCE_SHELL@', shlex.quote(args.source.rstrip('/'))).replace('@PUBLIC_KEY@', public)
-    (args.output / 'install.sh').write_text(bootstrap)
+    width = module.signature_bytes(args.output/'signing-public.pem')
+    if any((args.output/name).stat().st_size != width for name in ('bootstrap.sig','manager.sig')):
+        raise ValueError('Longueur de signature de publication incohérente.')
+    (args.output / 'install.sh').write_text(bootstrap.replace('@SIGNATURE_BYTES@', str(width)))
     files = sorted(args.output.iterdir())
     (args.output / 'SHA256SUMS').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n' for p in files))
+    subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(args.signing_key),
+                    '-out', str(args.output / 'SHA256SUMS.sig'), str(args.output / 'SHA256SUMS')], check=True)
     print(args.output)
 
 

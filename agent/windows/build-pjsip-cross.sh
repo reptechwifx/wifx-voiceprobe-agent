@@ -3,8 +3,9 @@
 # Runs inside the local MinGW builder, never on a client.
 set -euo pipefail
 [[ "${VOICEPROBE_CONTROLLED_BUILD:-}" == marc-home ]] || { echo 'Construction réservée au LAB Marc-Home.' >&2; exit 1; }
-[[ -f /python/include/Python.h && -f /python/libs/python313.lib ]] || { echo 'SDK CPython 3.13 AMD64 absent.' >&2; exit 1; }
-cd /build/pjproject-2.16
+[[ -f /python/include/Python.h && -f /python/libs/python314.lib ]] || { echo 'SDK CPython 3.13 AMD64 absent.' >&2; exit 1; }
+[[ $1 =~ ^pjproject-[a-f0-9]{40}$ ]]
+cd "/build/$1"
 cat > pjlib/include/pj/config_site.h <<'CONFIG'
 #define PJSUA_MAX_CALLS 128
 #define PJSUA_MAX_ACC 32
@@ -29,9 +30,9 @@ link_libraries=(); for library in "${libraries[@]}"; do [[ "$library" == stdc++ 
 mkdir -p /output
 x86_64-w64-mingw32-g++-posix -O2 -march=x86-64 -mtune=generic \
     -I/python/include "${compile_flags[@]}" -c pjsua2_wrap.cpp -o pjsua2_wrap.o
-x86_64-w64-mingw32-g++-posix -shared -static-libgcc -static-libstdc++ \
+x86_64-w64-mingw32-g++-posix -shared -Wl,--no-insert-timestamp,--dynamicbase,--high-entropy-va,--nxcompat -static-libgcc -static-libstdc++ \
     pjsua2_wrap.o -o /output/_pjsua2.pyd "${link_flags[@]}" \
-    "${link_libraries[@]}" /python/libs/python313.lib
+    "${link_libraries[@]}" /python/libs/python314.lib
 x86_64-w64-mingw32-strip --strip-unneeded /output/_pjsua2.pyd
 cp pjsua2.py /output/
 # POSIX MinGW threads are a redistributable runtime dependency.

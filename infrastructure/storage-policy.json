@@ -1,0 +1,24 @@
+{
+  "wsl_reserve_gib": 20,
+  "windows_reserve_gib": 30,
+  "growth_factor": 1.5,
+  "max_workspace_gib": 100,
+  "max_var_gib": 80,
+  "automatic_cleanup_max_age_hours": 24,
+  "qualified_version": "0.9-013",
+  "backup_versions": [
+    "0.9-012",
+    "0.9-011"
+  ],
+  "backup_limit": 2,
+  "protected_versions": [],
+  "protected_image_refs": [],
+  "protected_paths": [
+    "var/controller-beta013-lab",
+    "var/distribution",
+    "releases"
+  ],
+  "protected_containers": [
+    "voiceprobe-beta013-network-lab"
+  ]
+}

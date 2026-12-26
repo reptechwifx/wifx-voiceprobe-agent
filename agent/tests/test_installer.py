@@ -146,6 +146,21 @@ class Manager:
                 self.assertTrue(manager.settings['handoff_verified'])
                 self.assertFalse((self.out/'manager-state.json').exists())
 
+    def test_same_sequence_is_immutable_also_after_rollback(self):
+        state = {'release': self.manifest, 'sequence': self.manifest['sequence']}
+        m.check_catalog_sequence(state, dict(reversed(list(self.manifest.items()))))
+        altered = dict(self.manifest, expires=self.manifest['expires'] + 1000)
+        with self.assertRaises(m.Failure):
+            m.check_catalog_sequence(state, altered)
+        state.update(accepted_catalog_sha256=m.catalog_fingerprint(self.manifest),
+                     release={'sequence': 1, 'version': '0.9-003'})
+        m.check_catalog_sequence(state, self.manifest)
+        with self.assertRaises(m.Failure):
+            m.check_catalog_sequence(state, altered)
+        with self.assertRaises(m.Failure):
+            m.check_catalog_sequence(state, state['release'])
+        m.check_catalog_sequence(state, dict(altered, sequence=3))
+
     def test_invalid_signature_replay_expiry_and_unqualified_schema(self):
         for changes in ({'sequence':0},{'expires':int(time.time())-1},{'data_schema':2},{'rollback_compatible':False},{'source_revision':'unknown'},{'installer_protocol':2}):
             with self.subTest(changes=changes):
@@ -154,6 +169,20 @@ class Manager:
                 self.manifest=before
         self.publish();(self.root/'release.sig').write_bytes(b'bad signature')
         with self.assertRaisesRegex(m.Failure,'Signature'):self.source.manifest(self.out)
+
+    def test_manager_and_release_require_exactly_one_complete_signature(self):
+        self.manager_catalog()
+        self.assertEqual(256, m.signature_bytes(self.pub))
+        for name, check in (('manager.sig',self.source.manager_manifest),('release.sig',self.source.manifest)):
+            path=self.root/name
+            original=path.read_bytes()
+            for malformed in (original[:-1],original+b'\n',original+original):
+                with self.subTest(filename=name,length=len(malformed)):
+                    path.write_bytes(malformed)
+                    with self.assertRaisesRegex(m.Failure,'Signature'):
+                        check(self.out)
+            path.write_bytes(original)
+            check(self.out)
 
     def test_corruption_incomplete_size_and_temporary_cleanup(self):
         data=b'original payload';(self.root/'payload').write_bytes(data)
@@ -326,9 +355,83 @@ class LocalSafety(unittest.TestCase):
         manager.cfg=manager.data/'config.json';m.atomic(manager.cfg,{'id':'test-id','local_password_hash':'known-hash'})
         manager.settings={};manager.state_path=manager.code/'update-state.json';manager.settings_path=manager.code/'management.json';manager.frozen=None;manager.previous={'release':str(self.root/'old')}
         manager.args=types.SimpleNamespace(scheduled=False,drain_timeout=1,backend='native')
-        manager.backend=types.SimpleNamespace(status=lambda:True)
+        manager.backend=types.SimpleNamespace(status=lambda:True,legacy_process=lambda *args:(123,"known"))
         with sqlite3.connect(manager.data/'state.sqlite') as con:con.execute('CREATE TABLE active(run_id TEXT PRIMARY KEY)')
         return manager
+
+    def test_native_configuration_reuses_the_release_path_captured_as_text(self):
+        manager=self.manager()
+        manager.args=types.SimpleNamespace(instance='default',backend='native',non_interactive=True,provided={'--bind'},
+                                           bind='auto',name=None,controller=None,password_file=self.root/'password')
+        manager.args.password_file.write_text(os.urandom(18).hex())
+        manager.args.password_file.chmod(0o600)
+        manager.backend=backend=m.Native(manager)
+        backend.unit_path=self.root/'agent.service'
+        backend.unit_path.write_text('[Service]\n')
+        target=manager.code/'releases'/'fixture'
+        target.mkdir(parents=True)
+        current=manager.code/'current'
+        current.symlink_to(target)
+        release={'version':'0.9-030'}
+        manager.settings={'release':release}
+        m.atomic(target/'qualified-release.json',release)
+        for reset in (False,True):
+            with self.subTest(reset=reset),patch.object(backend,'status',side_effect=[True,False]), \
+                    patch.object(manager,'stop_if_idle') as stop,patch.object(manager,'verify') as verify, \
+                    patch.object(m,'command') as system,patch.object(m.os,'chown'),patch('builtins.print'):
+                manager.configuration(reset_password=reset)
+                stop.assert_called_once_with(release)
+                verify.assert_called_once()
+                self.assertEqual(system.call_args.args[0],['systemctl','start',backend.unit])
+                self.assertEqual(current.resolve(),target)
+                self.assertIn('CapabilityBoundingSet=CAP_NET_RAW',backend.unit_path.read_text())
+                journal=m.private_json(manager.state_path)
+                self.assertEqual(journal['phase'],'configuration_success')
+                self.assertEqual(journal['previous']['release'],str(target))
+                updated=m.private_json(manager.cfg)
+                self.assertEqual(updated['id'],'test-id')
+                self.assertEqual(updated['bind'],'auto')
+                self.assertEqual(updated['local_password_hash'].startswith('scrypt$'),reset)
+
+    def test_native_start_validates_the_manifest_before_switching_the_link(self):
+        manager=self.manager()
+        manager.args.instance='default'
+        backend=m.Native(manager)
+        backend.unit_path=self.root/'agent.service'
+        current=manager.code/'current'
+        previous=manager.code/'releases'/'previous'
+        previous.mkdir(parents=True)
+        current.symlink_to(previous)
+        invalid=previous.parent/'other'
+        invalid.mkdir()
+        with patch.object(backend,'status',return_value=False),patch.object(m,'command') as system:
+            with self.assertRaises(FileNotFoundError):backend.start(invalid)
+            system.assert_not_called()
+        self.assertEqual(current.resolve(),previous)
+        self.assertFalse((manager.code/'current.new').is_symlink())
+
+    def test_failed_configuration_verifies_the_restored_process_and_preflight_accounts(self):
+        manager=self.manager()
+        manager.args=types.SimpleNamespace(instance='default',backend='native',non_interactive=True,provided={'--bind'},
+                                           bind='auto',name=None,controller=None)
+        manager.settings={'release':{'version':'0.9-030'}}
+        manager.backend=types.SimpleNamespace(capture=lambda:manager.previous,start=lambda release:None,
+                                              restore=lambda previous:None)
+        with patch.object(manager,'expected_accounts',side_effect=[2]) as accounts, \
+                patch.object(manager,'stop_if_idle') as stop,patch.object(m.os,'chown'), \
+                patch.object(manager,'verify',side_effect=[m.Failure('offline'),None]) as verify:
+            before=time.time()
+            with self.assertRaisesRegex(m.Failure,'offline'):manager.configuration()
+            accounts.assert_called_once()
+            self.assertEqual(stop.call_count,2)
+            self.assertEqual(verify.call_count,2)
+            for call in verify.call_args_list:
+                self.assertEqual(call.args,(manager.settings['release'],2))
+                self.assertGreaterEqual(call.kwargs['minimum_sample'],before)
+        journal=m.private_json(manager.state_path)
+        self.assertEqual(journal['phase'],'configuration_failed_previous_restored')
+        self.assertEqual(journal['expected_accounts'],2)
+        self.assertNotIn('bind',m.private_json(manager.cfg))
 
     def test_backup_is_real_integrity_checked_and_rejects_corruption(self):
         manager=self.manager();directory=manager.backup();manager.verify_backup(directory)
@@ -338,14 +441,14 @@ class LocalSafety(unittest.TestCase):
     def test_legacy_active_call_refused_without_freezing_or_stopping(self):
         manager=self.manager();old=Path(manager.previous['release'])/'agent/src';old.mkdir(parents=True);(old/'main.py').write_text('known source')
         expected=hashlib.sha256(b'known source').hexdigest();events=[]
-        manager.backend.freeze=lambda:events.append('freeze')
+        manager.backend.freeze=lambda instance:events.append('freeze')
         with sqlite3.connect(manager.data/'state.sqlite') as con:con.execute("INSERT INTO active VALUES ('active-call')")
         with self.assertRaisesRegex(m.Failure,'actifs'):manager.drain({'legacy_main_sha256':[expected]})
         self.assertEqual([],events)
 
     def test_legacy_race_resumes_process_without_any_stop(self):
         manager=self.manager();old=Path(manager.previous['release'])/'agent/src';old.mkdir(parents=True);(old/'main.py').write_text('known source')
-        def freeze():
+        def freeze(instance):
             with sqlite3.connect(manager.data/'state.sqlite') as con:con.execute("INSERT INTO active VALUES ('new-call')")
             return 123
         resumed=[];manager.backend.freeze=freeze;manager.backend.thaw=resumed.append
@@ -358,6 +461,81 @@ class LocalSafety(unittest.TestCase):
         manager.args.scheduled=True
         with self.assertRaisesRegex(m.Failure,'reportée'):manager.drain({})
 
+    def test_legacy_protocol_zero_is_not_proof_when_calls_are_prepared(self):
+        manager=self.manager()
+        root=Path(manager.previous['release'])/'agent/src'
+        root.mkdir(parents=True)
+        (root/'main.py').write_text('known source')
+        proof={'legacy_main_sha256':[m.digest(root/'main.py')]}
+        events=[]
+        manager.backend.freeze=lambda instance:events.append(instance)
+        status={'sampled_at':time.time(),'pid':123,'maintenance':{'protocol':0},'active_calls':0,'prepared_calls':0}
+        for change in [{'prepared_calls':1},{'pid':999},{'active_calls':True},{'active_calls':1}]:
+            m.atomic(manager.data/'.management-status.json',{**status,**change})
+            with self.subTest(change=change), self.assertRaisesRegex(m.Failure,'preuve'):
+                manager.drain(proof)
+        self.assertFalse(events)
+
+    def test_recaptured_legacy_adapter_requires_the_exact_unit_file_and_live_process(self):
+        import select
+        manager=self.manager()
+        root=Path(manager.previous['release'])
+        main=root/'agent/src/main.py'
+        main.parent.mkdir(parents=True)
+        main.write_text('import os, time\nprint(os.getpid(), flush=True)\ntime.sleep(20)\n')
+        (manager.code/'current').symlink_to(root)
+        python=manager.code/'venv/bin/python'
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        manager.args.instance='default'
+        backend=m.Native(manager)
+        backend.unit_path=self.root/'adapter.service'
+        observer=manager.code/'admin/legacy-run.py'
+        observer.parent.mkdir()
+        hashes=[m.digest(main)]
+        observer.write_text(m.LEGACY_OBSERVER.replace('ALLOWED_HASHES',repr(hashes)))
+        direct=[str(python),str(manager.code/'current/agent/src/main.py')]
+        adapted=[direct[0],str(observer),direct[1]]
+        backend.unit_path.write_text('[Service]\nExecStart='+' '.join(adapted)+'\n')
+        backend.status=lambda:True
+        proc=subprocess.Popen(direct, stdout=subprocess.PIPE)
+        try:
+            # Read /proc only after the interpreter has started the fixture.
+            self.assertTrue(select.select([proc.stdout], [], [], 10)[0])
+            self.assertEqual(str(proc.pid).encode()+b'\n', proc.stdout.readline())
+            backend.pid=lambda:proc.pid
+            # A recaptured unit without the original in-memory metadata cannot
+            # authorize the direct process as an adapter.
+            with self.assertRaisesRegex(m.Failure,'Commande historique'):
+                backend.legacy_process(hashes,True,root)
+            real_read=Path.read_bytes
+            def live_cmd(path):
+                if path==Path('/proc/'+str(proc.pid)+'/cmdline'):
+                    return b'\0'.join(map(os.fsencode,adapted))+b'\0'
+                return real_read(path)
+            with patch.object(Path,'read_bytes',live_cmd):
+                self.assertEqual(proc.pid,backend.legacy_process(hashes,True,root)[0])
+                with self.assertRaisesRegex(m.Failure,'Adaptateur historique'):
+                    backend.legacy_process(hashes,False,root)
+                with self.assertRaisesRegex(m.Failure,'Source historique'):
+                    backend.legacy_process(hashes,True,root.parent/'different')
+                observer.write_text('different')
+                with self.assertRaisesRegex(m.Failure,'Adaptateur historique'):
+                    backend.legacy_process(hashes,True,root)
+            backend.unit_path.write_text('[Service]\nExecStart='+' '.join(direct)+'\n')
+            self.assertEqual(proc.pid,backend.legacy_process(hashes,False,root)[0])
+            with self.assertRaisesRegex(m.Failure,'Unité historique'):
+                backend.legacy_process(hashes,True,root)
+        finally:
+            proc.stdout.close()
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+                raise
+
     def test_modern_drain_waits_for_nonce_and_completed_calls(self):
         manager=self.manager();m.atomic(manager.data/'.management-status.json',{'sampled_at':time.time(),'maintenance':{'protocol':1},'active_calls':1})
         def agent():
@@ -369,6 +547,178 @@ class LocalSafety(unittest.TestCase):
                 except (OSError,ValueError):time.sleep(.01)
         thread=threading.Thread(target=agent);thread.start();manager.drain({});thread.join()
         self.assertTrue((manager.data/'.update-request.json').exists())
+
+    def test_native_transition_and_systemd_failure_are_not_proof_of_an_inactive_agent(self):
+        native=m.Native(types.SimpleNamespace(args=types.SimpleNamespace(instance='default')))
+        for state,pid,expected in [('active',1234,True),('inactive',0,False),('failed',0,False),
+                                    ('activating',0,None),('deactivating',1234,None),('inactive',1234,None),('active',0,None)]:
+            response=f'LoadState=loaded\nActiveState={state}\nMainPID={pid}\n'.encode()
+            with self.subTest(state=state,pid=pid),patch.object(m,'command',return_value=response):
+                if expected is None:
+                    with self.assertRaises(m.Failure):native.status()
+                else:self.assertIs(native.status(),expected)
+        with patch.object(m.subprocess,'run',side_effect=OSError):
+            with self.assertRaises(m.Failure):native.status()
+
+    def test_stop_is_bound_to_the_process_and_recent_lease(self):
+        manager=self.manager()
+        stopped=[]
+        current=(1234,'birth')
+        manager.drain=lambda release,**options:'c'*64
+        manager.backend.stop=lambda:stopped.append(True)
+        manager.backend.status=lambda:False
+        lease={'nonce':'c'*64,'expires':time.time()+90}
+        sample={'active_calls':0,'prepared_calls':0,'pid':1234,'sampled_at':time.time(),
+                'maintenance':{'protocol':1,'nonce':'c'*64,'paused':True}}
+        for first,last,patch_lease,patch_sample in [
+                (None,current,{},{}),(current,(1234,'replacement'),{},{}),
+                (current,current,{'expires':time.time()},{}),(current,current,{'nonce':'d'*64},{}),
+                (current,current,{}, {'pid':1235}),(current,current,{}, {'active_calls':1}),
+                (current,current,{}, {'prepared_calls':1}),(current,current,{}, {'sampled_at':time.time()-30})]:
+            identities=iter((first,last))
+            manager.backend.running_instance=lambda:next(identities)
+            m.atomic(manager.data/'.update-request.json',lease|patch_lease)
+            m.atomic(manager.data/'.management-status.json',sample|patch_sample)
+            with self.assertRaises(m.Failure):manager.stop_if_idle({})
+            self.assertFalse(stopped)
+        m.atomic(manager.data/'.management-status.json',sample)
+        manager.backend.running_instance=lambda:current
+        manager.stop_if_idle({})
+        self.assertEqual([True],stopped)
+
+    def test_failed_rollback_verifies_running_003_against_its_own_journal_entry_before_recovery(self):
+        manager=self.manager()
+        directory=self.root/'historical'
+        main=directory/'agent/src/main.py'
+        main.parent.mkdir(parents=True)
+        main.write_text('known source')
+        target={'version':'0.9-003','legacy_main_sha256':[m.digest(main)]}
+        snapshot={'backend':{'release':str(directory)},'release':target}
+        state={'operation':'rollback','phase':'started','previous':manager.previous,
+               'settings_before':{'previous':snapshot},'target':target}
+        sample={'sampled_at':time.time(),'pid':123,'maintenance':{'protocol':0},'active_calls':0,'prepared_calls':0}
+        events=[]
+        backend=manager.backend
+        backend.running_instance=lambda:(123,'known')
+        backend.status=lambda:'stop' not in events
+        def match(hashes,observed,root):
+            self.assertEqual((target['legacy_main_sha256'],True,directory),(hashes,observed,root))
+            return (123,'known')
+        backend.legacy_process=match
+        def freeze(instance):
+            events.append('freeze')
+            return instance[0]
+        backend.freeze=freeze
+        backend.thaw=lambda pid:events.append('thaw')
+        backend.stop=lambda:events.append('stop')
+        backend.restore=lambda item:events.append(('restore',item))
+        manager.previous=None  # Restart after the rollback lost its connection.
+        m.atomic(manager.state_path,state)
+        for field in ('active_calls','prepared_calls'):
+            m.atomic(manager.data/'.management-status.json',sample|{field:1})
+            with self.assertRaisesRegex(m.Failure,'preuve'):
+                manager.recover()
+        m.atomic(manager.data/'.management-status.json',sample)
+        with self.assertRaisesRegex(m.Failure,'Cible historique'):
+            manager.stop_recovery_target(state|{'settings_before':{}})
+        self.assertFalse(events)
+        manager.recover()
+        self.assertEqual(['freeze','stop',('restore',state['previous'])],events)
+        self.assertEqual('recovered_previous',m.private_json(manager.state_path)['phase'])
+
+    def test_recovery_never_stops_a_restarted_agent_without_a_new_drain(self):
+        manager=self.manager()
+        manager.args.drain_timeout=0
+        manager.backend.running_instance=lambda:(987,'after-reboot')
+        stopped=[]
+        manager.backend.stop=lambda:stopped.append(True)
+        manager.backend.restore=lambda _:stopped.append(True)
+        m.atomic(manager.data/'.management-status.json',{'sampled_at':time.time(),'maintenance':{'protocol':1},'active_calls':1})
+        for previous in [None,{'release':'old'}]:
+            m.atomic(manager.state_path,{'phase':'started','previous':previous,'target':{}})
+            with self.assertRaisesRegex(m.Failure,'appels non confirmée'):manager.recover()
+            self.assertEqual('started',m.private_json(manager.state_path)['phase'])
+            self.assertFalse((manager.data/'.update-request.json').exists())
+            self.assertFalse(stopped)
+
+    def test_stale_sample_during_boot_is_not_assumed_to_be_a_legacy_agent(self):
+        manager=self.manager()
+        path=manager.data/'.management-status.json'
+        m.atomic(path,{'sampled_at':time.time()-120,'maintenance':{'protocol':1,'paused':False}})
+        events=[]
+        def agent():
+            time.sleep(.07)
+            m.atomic(path,{'sampled_at':time.time(),'maintenance':{'protocol':1},'prepared_calls':1})
+            deadline=time.monotonic()+2
+            while time.monotonic()<deadline:
+                try:
+                    lease=m.private_json(manager.data/'.update-request.json')
+                    barrier={'protocol':1,'paused':True,'nonce':lease['nonce']}
+                    m.atomic(path,{'sampled_at':time.time(),'maintenance':barrier,'active_calls':0,'prepared_calls':1})
+                    time.sleep(.35)
+                    events.append('idle')
+                    m.atomic(path,{'sampled_at':time.time(),'maintenance':barrier,'active_calls':0,'prepared_calls':0})
+                    return
+                except (OSError,ValueError):time.sleep(.01)
+        thread=threading.Thread(target=agent);thread.start()
+        try:
+            manager.drain({'legacy_main_sha256':[]})
+            self.assertEqual(['idle'],events)
+        finally:thread.join()
+
+    def test_missing_or_invalid_sample_never_proves_idle(self):
+        manager=self.manager()
+        path=manager.data/'.management-status.json'
+        for value in [None,False,{},'fresh',time.time()+30,float('nan'),float('inf'),10**600]:
+            with self.subTest(value=str(value)[:10]):
+                m.atomic(path,{'sampled_at':value,'maintenance':{'protocol':1}})
+                self.assertIsNone(manager.read_status())
+        for raw in ['[]','null','{']:
+            path.write_text(raw)
+            self.assertIsNone(manager.read_status())
+        self.assertIsNone(manager.maintenance_status({'maintenance':{'protocol':True}}))
+        self.assertIsNone(manager.maintenance_status({'maintenance':'updating'}))
+
+    def test_invalid_acknowledgements_do_not_authorize_stopping_the_service(self):
+        manager=self.manager()
+        path=manager.data/'.management-status.json'
+        base={'sampled_at':time.time(),'maintenance':{'protocol':1,'paused':True,'nonce':'a'*64},'active_calls':0,'prepared_calls':0}
+        for change in [{'active_calls':False},{'prepared_calls':0.0},{'active_calls':1},
+                       {'maintenance':dict(base['maintenance'],nonce='b'*64)},
+                       {'maintenance':dict(base['maintenance'],protocol=2)},
+                       {'maintenance':dict(base['maintenance'],paused=1)}]:
+            with self.subTest(change=change):
+                m.atomic(path,base)
+                def answer(_):
+                    m.atomic(path,dict(base,**change))
+                with patch.object(m.secrets,'token_hex',return_value='a'*64), patch.object(m.time,'monotonic',side_effect=[1,1.1,1.3,2.2]), patch.object(m.time,'sleep'), patch.object(m.os,'chown',side_effect=lambda *a:answer(None)):
+                    with self.assertRaisesRegex(m.Failure,'délai'):manager.drain({})
+                self.assertFalse((manager.data/'.update-request.json').exists())
+
+    def test_stop_is_refused_and_process_thawed_when_legacy_sqlite_disappears(self):
+        manager=self.manager()
+        old=Path(manager.previous['release'])/'agent/src'
+        old.mkdir(parents=True)
+        (old/'main.py').write_text('known source')
+        expected=hashlib.sha256(b'known source').hexdigest()
+        resumed=[]
+        def freeze(instance):
+            (manager.data/'state.sqlite').unlink()
+            return 123
+        manager.backend.freeze=freeze
+        manager.backend.thaw=resumed.append
+        with self.assertRaisesRegex(m.Failure,'absence de preuve'):
+            manager.drain({'legacy_main_sha256':[expected]})
+        self.assertEqual([123],resumed)
+        self.assertIsNone(manager.frozen)
+
+    def test_runtime_provenance_preserves_rollback_and_new_native_diagnostics(self):
+        self.assertEqual('2.16',m.expected_pjsip({'version':'0.9-029'}))
+        self.assertEqual('2.18',m.expected_pjsip({'version':'0.9-030','pjsip_version':'2.18'}))
+        with self.assertRaises(m.Failure):m.expected_pjsip({'version':'0.9-030','pjsip_version':'2.16'})
+        for version in ('0.9-028','0.9-029','0.9-030'):
+            self.assertTrue(m.network_diagnostics(version))
+            self.assertTrue(m.docker_network_diagnostics(version))
 
     def test_modern_timeout_removes_lease_and_preserves_service(self):
         manager=self.manager();m.atomic(manager.data/'.management-status.json',{'sampled_at':time.time(),'maintenance':{'protocol':1},'active_calls':1})
@@ -448,7 +798,7 @@ class RuntimeAndRecovery(unittest.TestCase):
             owner=None
             try:
                 while not Path('/proc/'+str(child.pid)+'/cmdline').read_bytes():time.sleep(.01)
-                owner_code="import importlib.util,types,sys,time;from pathlib import Path;s=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);n=object.__new__(m.Native);n.pid=lambda:int(sys.argv[2]);n.freeze();Path(sys.argv[3]).touch();time.sleep(30)"
+                owner_code="import importlib.util,types,sys,time;from pathlib import Path;s=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);n=object.__new__(m.Native);n.pid=lambda:int(sys.argv[2]);n.freeze((n.pid(),Path('/proc/'+sys.argv[2]+'/stat').read_text().rsplit(') ',1)[1].split()[19]));Path(sys.argv[3]).touch();time.sleep(30)"
                 ready=root/'ready';owner=subprocess.Popen([sys.executable,'-c',owner_code,str(ROOT/'agent/installer/manage.py'),str(child.pid),str(ready)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 until=time.monotonic()+5
                 while not ready.exists() and time.monotonic()<until:time.sleep(.02)
@@ -474,7 +824,7 @@ class JournalConsistency(unittest.TestCase):
             old={'release':{'release_id':'prior'},'sequence':2};manager.settings={'release':{'release_id':'target'},'sequence':3}
             m.atomic(manager.settings_path,manager.settings)
             m.atomic(manager.state_path,{'phase':'started','previous':{'release':'prior-directory'},'settings_before':old})
-            restored=[];manager.backend=types.SimpleNamespace(restore=restored.append)
+            restored=[];manager.backend=types.SimpleNamespace(restore=restored.append,running_instance=lambda:None)
             verified=[]
             manager.verify=lambda release,expected,minimum_sample,**options:verified.append((release,expected,minimum_sample))
             before=time.time();manager.recover()
@@ -488,7 +838,14 @@ class JournalConsistency(unittest.TestCase):
             root=Path(folder);manager=object.__new__(m.Manager);manager.data=root/'data';manager.data.mkdir()
             manager.settings_path=root/'settings.json';manager.state_path=root/'operation.json';manager.settings={'release':{'release_id':'unverified'}};manager.args=types.SimpleNamespace(backend='native')
             m.atomic(manager.settings_path,manager.settings);m.atomic(manager.state_path,{'phase':'started','previous':None,'settings_before':{},'initial_install':True})
-            stopped=[];manager.backend=types.SimpleNamespace(status=lambda:True,stop=lambda:stopped.append(True))
+            stopped=[];manager.frozen=None
+            manager.backend=types.SimpleNamespace(status=lambda:not stopped,running_instance=lambda:(800,'verified'),stop=lambda:stopped.append(True))
+            def drain(_,**options):
+                m.atomic(manager.data/'.update-request.json',{'nonce':'a'*64,'expires':time.time()+180})
+                m.atomic(manager.data/'.management-status.json',{'sampled_at':time.time(),'pid':800,'active_calls':0,'prepared_calls':0,
+                    'maintenance':{'protocol':1,'paused':True,'nonce':'a'*64}})
+                return 'a'*64
+            manager.drain=drain
             manager.recover()
             self.assertEqual([True],stopped);self.assertFalse(manager.settings_path.exists());self.assertEqual({},manager.settings)
             self.assertEqual('recovered_initial',m.private_json(manager.state_path)['phase'])
@@ -537,6 +894,21 @@ class LauncherCoexistence(unittest.TestCase):
             self.assertEqual('# foreign\n',alias.read_text())
 
 
+class NetworkRollbackCompatibility(unittest.TestCase):
+    def test_legacy_rollback_preserves_current_network_security_before_any_stop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            manager=object.__new__(m.Manager)
+            manager.cfg=Path(folder)/'config.json'
+            for cfg in ({'bind':'auto'}, {'bind':'0.0.0.0','management_allowed_networks':[]},
+                        {'bind':'127.0.0.1','management_allowed_networks':['127.0.0.0/8']}):
+                m.atomic(manager.cfg,cfg)
+                with self.assertRaises(m.Failure):manager.assert_rollback_network_compatibility({'version':'0.9-027'})
+                self.assertEqual(cfg,json.loads(manager.cfg.read_text()))
+                manager.assert_rollback_network_compatibility({'version':'0.9-028'})
+            m.atomic(manager.cfg,{'bind':'127.0.0.1'})
+            manager.assert_rollback_network_compatibility({'version':'0.9-027'})
+
+
 class IncomingRollbackCompatibility(unittest.TestCase):
     def test_legacy_binary_is_not_started_with_an_autonomous_report_still_pending(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -553,7 +925,7 @@ class IncomingRollbackCompatibility(unittest.TestCase):
 class DockerDiagnosticPermissions(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-        self.path=Path(self.tmp.name)/'bin';self.path.mkdir()
+        self.path=Path(self.tmp.name)/'bin';self.path.mkdir();self.path.chmod(0o755)
         original=os.fstat
         def root_info(fd):
             info=original(fd)
@@ -607,7 +979,12 @@ class DockerDiagnosticPermissions(unittest.TestCase):
         with patch.object(m.os,'fchown'),patch.object(m.os,'fchmod'):
             with self.assertRaisesRegex(m.Failure,'POSIX non conformes'):m.diagnostic_permissions(self.path,0o755,normalize=True)
         self.owner.stop()
-        with self.assertRaisesRegex(m.Failure,'propriétaire root'):m.diagnostic_permissions(self.path,0o755)
+        original=os.fstat
+        def foreign_owner(fd):
+            info=original(fd)
+            return types.SimpleNamespace(**{k:getattr(info,k) for k in ('st_mode','st_nlink','st_dev','st_ino','st_gid')},st_uid=1001)
+        with patch.object(m.os,'fstat',side_effect=foreign_owner):
+            with self.assertRaisesRegex(m.Failure,'propriétaire root'):m.diagnostic_permissions(self.path,0o755)
         link=self.path.parent/'link';link.symlink_to(self.path,target_is_directory=True)
         with self.assertRaisesRegex(m.Failure,'symbolique'):m.diagnostic_permissions(link,0o755)
         program=self.path/'program';program.touch();os.link(program,self.path/'alias')
@@ -643,6 +1020,50 @@ class DockerNetworkWorker(unittest.TestCase):
                 with self.subTest(update=update),self.assertRaises(ValueError):self.worker['trace']({**request,**update})
             spawn.assert_not_called()
 
+    def test_relay_accepts_the_actual_protocol_two_arguments_for_each_method_and_the_legacy_profile(self):
+        spec=importlib.util.spec_from_file_location('actual_network_diagnostics',ROOT/'agent/src/network_diagnostics.py')
+        network=importlib.util.module_from_spec(spec);spec.loader.exec_module(network)
+        for settings in (None, network.SETTINGS,
+                         dict(network.SETTINGS, probe_timeout_ms=20, interval_ms=10, udp_port=1024),
+                         dict(network.SETTINGS, probe_timeout_ms=2000, interval_ms=1000, udp_port=65535)):
+            for method in ('udp','icmp'):
+                with self.subTest(method=method,settings=settings),patch.object(network.shutil,'which',return_value='/proxy'), \
+                     patch.object(subprocess,'run',return_value=types.SimpleNamespace(returncode=0,stdout='1 127.0.0.1  0.2 ms')) as run, \
+                     patch.object(subprocess,'Popen') as spawn:
+                    result=network._run(method,'127.0.0.1',settings=settings)
+                    self.assertEqual(result['status'],'complete')
+                    argv=run.call_args.args[0][1:]
+                    request=self.worker['parse_request'](argv)
+                    spawn.return_value.communicate.return_value=('1 127.0.0.1  0.2 ms','')
+                    spawn.return_value.returncode=0
+                    self.assertEqual(self.worker['trace'](request)['exit'],0)
+                    self.assertEqual(spawn.call_args.args[0],['/usr/bin/traceroute.db',*argv])
+                    self.assertNotIn('shell',spawn.call_args.kwargs)
+
+    def test_relay_revalidates_milliseconds_and_unprivileged_port_at_the_socket(self):
+        request={'operation':'trace','method':'udp','peer':'127.0.0.1','queries':3,'hops':1,
+                 'wait_ms':500,'interval_ms':20,'port':65000,'sport':65001}
+        with patch.object(subprocess,'Popen') as spawn:
+            for field,values in [('wait_ms',[19,2001,True,500.5]),('interval_ms',[9,1001,-1,'20']),
+                                 ('port',[0,1023,65536,65000.0]),('sport',[65003]),('operation',['other']),('wait',[.1])]:
+                for value in values:
+                    with self.subTest(field=field,value=value),self.assertRaises(ValueError):
+                        self.worker['trace']({**request,field:value})
+            for wait in ('1.1,1,1','nan,0,0','1.0001,0,0','1e3,0,0'):
+                with self.subTest(wait=wait),self.assertRaises(ValueError):
+                    self.worker['parse_request'](['-n','-I','-w',wait,'-z','0.02','127.0.0.1','100'])
+            spawn.assert_not_called()
+
+    def test_relay_stops_its_probe_when_the_callers_deadline_closes_the_socket(self):
+        request=self.worker['parse_request'](['-n','-I','-z','0.02','-w','0.5,0,0','127.0.0.1','100'])
+        client,server=socket.socketpair()
+        with client,server,patch.object(subprocess,'Popen') as spawn:
+            client.close()
+            spawn.return_value.communicate.side_effect=[subprocess.TimeoutExpired('test',.2),('','')]
+            self.assertEqual(self.worker['trace'](request,client=server)['exit'],124)
+            spawn.return_value.kill.assert_called_once_with()
+            self.assertEqual(spawn.return_value.communicate.call_count,2)
+
     def test_worker_profile_refuses_extra_capabilities_or_disabled_protection(self):
         manager=types.SimpleNamespace(args=types.SimpleNamespace(instance='test'))
         backend=m.Container(manager)
@@ -652,3 +1073,28 @@ class DockerNetworkWorker(unittest.TestCase):
             with self.subTest(change=change):
                 altered=json.loads(json.dumps(item));altered['HostConfig'].update(change)
                 self.assertFalse(backend.network_worker_matches(altered,'signed-image','hash'))
+
+
+class AutomaticBindHealthcheck(unittest.TestCase):
+    def test_real_loopback_healthcheck_resolves_automatic_bind_and_rejects_stale_status(self):
+        spec=importlib.util.spec_from_file_location('healthcheck',Path(__file__).resolve().parents[1]/'installer/healthcheck.py')
+        health=importlib.util.module_from_spec(spec);spec.loader.exec_module(health)
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_GET(self):
+                self.send_response(200 if self.path=='/login' else 404);self.end_headers()
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path=Path(folder)/'config.json';status=path.parent/'.management-status.json'
+                from unittest.mock import patch
+                with patch.dict(os.environ,{'CONFIG_FILE':str(path)}):
+                    for bind in ['auto','0.0.0.0','127.0.0.1']:
+                        path.write_text(json.dumps({'bind':bind,'port':server.server_port}))
+                        status.write_text(json.dumps({'sampled_at':time.time(),'pjsip_version':'2.16'}))
+                        self.assertEqual(0,health.main())
+                    status.write_text(json.dumps({'sampled_at':0,'pjsip_version':'2.16'}))
+                    self.assertEqual(1,health.main())
+        finally:
+            server.shutdown();server.server_close();thread.join()

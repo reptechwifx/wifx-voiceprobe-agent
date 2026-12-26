@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * Voice Probe read-only PJSIP 2.16 receiver observation. No payload retained.
+ * Voice Probe read-only PJSIP 2.18 receiver observation. No payload retained.
  * Included only by the audio stream translation unit. Protected by jb_mutex.
  */
 #include <math.h>
@@ -8,14 +8,19 @@
 #define VP_BINS 16001
 #define VP_ORIGIN 8000
 #define VP_BIN_MS 0.25
-#define VP_NET_BUCKETS 320
+#define VP_NET_BUCKETS 640
 #define VP_NET_SEQ_SPACE 65536
 #define VP_NET_SEGMENTS 16
+#define VP_UTC_CONTINUOUS 1
+#define VP_UTC_DISCONTINUITY 2
+#define VP_UTC_UNAVAILABLE 3
 
 typedef struct vp_network_bucket {
     pj_uint32_t received, audio, other, missing, audio_missing, other_missing;
     pj_uint32_t mixed_missing, gap_recovered, reordered, duplicates;
     unsigned dirty, segment;
+    pj_uint64_t first_utc_ms;
+    unsigned first_offset_ms, utc_status;
 } vp_network_bucket;
 
 typedef struct vp_network_segment {
@@ -44,6 +49,7 @@ typedef struct vp_observer {
     vp_network_bucket net_buckets[VP_NET_BUCKETS];
     vp_network_segment net_segments[VP_NET_SEGMENTS];
     pj_timestamp net_first_arrival, net_last_arrival;
+    pj_uint64_t net_first_utc_ms;
     pj_uint32_t net_ssrc, net_high_index;
     pj_uint16_t net_base_seq;
     unsigned net_segment_count, net_last_pt, net_valid, net_out_of_window;
@@ -60,10 +66,16 @@ static void vp_network_rx(vp_observer *v, const pjmedia_rtp_hdr *hdr,
     pj_uint16_t seq = pj_ntohs(hdr->seq);
     pj_int16_t delta;
     pj_uint32_t index, i;
-    unsigned bucket, kind;
+    unsigned bucket, kind, offset_ms;
     double elapsed;
     vp_network_bucket *b;
+    pj_time_val wall;
+    pj_uint64_t utc_ms = 0;
+    if (pj_gettimeofday(&wall) == PJ_SUCCESS && wall.sec > 0 &&
+        wall.msec >= 0 && wall.msec < 1000)
+        utc_ms = (pj_uint64_t)wall.sec * 1000 + wall.msec;
     if (!v->net_segment_count) {
+        v->net_first_utc_ms = utc_ms;
         v->net_first_arrival = *arrival;
         v->net_last_arrival = *arrival;
         v->net_valid = 1;
@@ -74,13 +86,28 @@ static void vp_network_rx(vp_observer *v, const pjmedia_rtp_hdr *hdr,
     }
     elapsed = 1000.0 * (double)(arrival->u64 - v->net_first_arrival.u64) /
               (double)frequency;
-    bucket = (unsigned)(elapsed / 2000.0);
+    bucket = (unsigned)(elapsed / 1000.0);
     if (bucket >= VP_NET_BUCKETS) {
         v->net_valid = 0;
         return;
     }
     v->net_last_arrival = *arrival;
     b = &v->net_buckets[bucket];
+    /* Packet accounting and durations stay monotonic. A wall clock step
+     * cannot shift later buckets, and a late correction to an older bucket
+     * does not replace the clock reading from its first packet. */
+    offset_ms = (unsigned)elapsed - bucket * 1000;
+    if (!b->utc_status) {
+        b->first_utc_ms = utc_ms;
+        b->first_offset_ms = offset_ms;
+        b->utc_status = utc_ms ? VP_UTC_CONTINUOUS : VP_UTC_UNAVAILABLE;
+    } else if (b->utc_status == VP_UTC_CONTINUOUS) {
+        if (!utc_ms)
+            b->utc_status = VP_UTC_UNAVAILABLE;
+        else if (fabs((double)utc_ms - (double)b->first_utc_ms -
+                      (double)(offset_ms - b->first_offset_ms)) >= 250.0)
+            b->utc_status = VP_UTC_DISCONTINUITY;
+    }
     if (v->net_segment_count) {
         delta = (pj_int16_t)(seq - (pj_uint16_t)(v->net_base_seq + v->net_high_index));
     } else {
@@ -309,7 +336,10 @@ PJ_DEF(pj_status_t) pjmedia_stream_voiceprobe(pjmedia_stream *stream, char *buff
         (unsigned long long)v->delta_missing, (unsigned long long)v->delta_empty,
         (unsigned long long)v->delta_prefetch, (unsigned long long)v->state_missing,
         (unsigned long long)v->state_empty, (unsigned long long)v->state_prefetch);
-    VP_OUT("\"network\":{\"protocol\":1,\"method\":\"rtp-sequence-observer-v1\",\"bucket_s\":2,\"valid\":%s,\"out_of_window\":%u,\"origin_delta_ms\":%.6f,\"segments\":[",
+    VP_OUT("\"network\":{\"protocol\":1,\"method\":\"rtp-sequence-observer-v1\",\"bucket_s\":1,");
+    if (v->net_first_utc_ms)
+        VP_OUT("\"first_packet_utc_ms\":%llu,", (unsigned long long)v->net_first_utc_ms);
+    VP_OUT("\"valid\":%s,\"out_of_window\":%u,\"origin_delta_ms\":%.6f,\"segments\":[",
         v->net_valid ? "true":"false", v->net_out_of_window,
         v->net_first_arrival.u64 >= v->first_arrival.u64 ?
           1000.0*(double)(v->net_first_arrival.u64-v->first_arrival.u64)/(double)v->frequency.u64 :
@@ -327,6 +357,15 @@ PJ_DEF(pj_status_t) pjmedia_stream_voiceprobe(pjmedia_stream *stream, char *buff
         VP_OUT("%s[%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u]", comma?",":"",
             i,b->received,b->audio,b->other,b->missing,b->audio_missing,
             b->other_missing,b->mixed_missing,b->gap_recovered,b->reordered,b->duplicates,b->segment);
+        comma = 1;
+    }
+    /* A separate optional field preserves the 12-column v1 wire format. */
+    VP_OUT("],\"clock_changes\":["); comma = 0;
+    for (i=0; i<VP_NET_BUCKETS; ++i) {
+        vp_network_bucket *b = &v->net_buckets[i];
+        if (!b->dirty) continue;
+        VP_OUT("%s[%u,%llu,%u,%u]", comma?",":"", i,
+            (unsigned long long)b->first_utc_ms, b->first_offset_ms, b->utc_status);
         comma = 1;
     }
     VP_OUT("]}}");

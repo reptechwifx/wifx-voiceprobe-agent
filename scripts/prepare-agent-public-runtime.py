@@ -4,6 +4,8 @@ import argparse,base64,csv,email,gzip,hashlib,io,json,os,re,shutil,subprocess,ta
 from pathlib import Path
 from agent_build_container import run_container
 
+LOCK=json.loads((Path(__file__).resolve().parents[1]/'agent/installer/compatibility.json').read_text())
+
 def sha(p):
     with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 
@@ -24,7 +26,7 @@ def prepare(args):
                 if m.isdir():target.mkdir(parents=True,exist_ok=True)
                 else:target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(a.extractfile(m).read())
         sdk=stage/'pjsip';meta=json.loads((sdk/'binary.json').read_text())
-        if meta['pjsip_version']!='2.16' or meta['source_sha256']!='3af2e481d51aaa095897820fa2ee26c30e530590c6ca56d23e4133bbdad369eb':raise ValueError('Provenance PJSIP non qualifiée.')
+        if meta['pjsip_version']!=LOCK['pjsip_version'] or meta['source_sha256']!=LOCK['pjsip_source_sha256'] or meta.get('pjsip_revision')!=LOCK['pjsip_revision']:raise ValueError('Provenance PJSIP non qualifiée.')
         arm64=meta['platform']=='debian-13-arm64-cp313'
         version='2.2.6' if arm64 else '1.26.4'
         arch='aarch64' if arm64 else 'x86_64'

@@ -112,13 +112,14 @@ def pe_layout(raw):
 
 
 def validate_template(raw):
-    """Check the pinned unsigned PyInstaller CP313 archive without executing it."""
+    """Check the pinned unsigned PyInstaller CP313 or CP314 archive without executing it."""
     layout = pe_layout(raw)
     if layout['certificate_present'] or raw[-88:-80] != COOKIE:
         _fail()
     magic, size, toc, toc_size, pyver, dll = struct.unpack('!8sIIII64s', raw[-88:])
     start = len(raw)-size
-    if start < layout['section_end'] or toc+toc_size != size-88 or pyver != 313 or dll.rstrip(b'\0') != b'python313.dll':
+    if start < layout['section_end'] or toc+toc_size != size-88 or (
+            (pyver, dll.rstrip(b'\0')) not in ((313, b'python313.dll'), (314, b'python314.dll'))):
         _fail()
     table = raw[start+toc:start+toc+toc_size]
     cursor = 0

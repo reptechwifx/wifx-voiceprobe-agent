@@ -15,7 +15,7 @@ import subprocess
 import tarfile
 import tempfile
 
-PINS=['requests==2.33.0','websockets==15.0.1','numpy==1.26.4']
+LOCK=json.loads((Path(__file__).resolve().parents[1]/'agent/installer/compatibility.json').read_text())
 
 def build(args):
     docker=['docker','--host','unix:///var/run/docker.sock']
@@ -23,7 +23,7 @@ def build(args):
     if info['Name']!='docker-desktop':raise ValueError('Construction réservée à Marc-Home Docker Desktop.')
     if args.output.exists():raise ValueError('Archive existante ; aucun écrasement.')
     sdk=args.sdk_dir.resolve();metadata=json.loads((sdk/'binary.json').read_text())
-    if metadata['platform']!=args.platform or metadata['pjsip_version']!='2.16':raise ValueError('SDK incompatible.')
+    if metadata['platform']!=args.platform or metadata['pjsip_version']!=LOCK['pjsip_version'] or metadata.get('source_sha256')!=LOCK['pjsip_source_sha256']:raise ValueError('SDK incompatible.')
     wheels=sdk/'wheels';wheels.mkdir(exist_ok=True)
     lock=sdk/'requirements.lock'
     if not lock.exists():
@@ -32,9 +32,8 @@ def build(args):
         lock.write_bytes(qualified.read_bytes())
     code='''import hashlib,json,os,pathlib,subprocess,sys,zipfile,email
 root=pathlib.Path('/out');wheels=root/'wheels'
-args=[sys.executable,'-m','pip','--isolated','download','--index-url','https://pypi.org/simple','--only-binary',':all:','--dest',str(wheels)]
-if (root/'requirements.lock').exists():args+=['--require-hashes','-r',str(root/'requirements.lock')]
-else:args+=json.loads(sys.argv[1])
+args=[sys.executable,'-m','pip','--isolated','--timeout','120','--retries','4','--disable-pip-version-check','download','--index-url','https://pypi.org/simple','--only-binary',':all:','--dest',str(wheels)]
+args+=['--require-hashes','-r',str(root/'requirements.lock')]
 subprocess.run(args,check=True)
 lines=[];receipt=[]
 for wheel in sorted(wheels.iterdir()):
@@ -48,9 +47,9 @@ for wheel in sorted(wheels.iterdir()):
 (root/'requirements.lock').write_text('\\n'.join(lines)+'\\n')
 (root/'wheels.json').write_text(json.dumps(receipt,indent=2)+'\\n')
 for p in root.rglob('*'):
- os.chown(p,int(sys.argv[2]),int(sys.argv[3]));p.chmod(0o755 if p.is_dir() else 0o644)
+ os.chown(p,int(sys.argv[1]),int(sys.argv[2]));p.chmod(0o755 if p.is_dir() else 0o644)
 '''
-    run_container(docker,['--platform','linux/'+('arm64' if args.platform=='debian-13-arm64-cp313' else 'amd64'),'--pull=never','--mount','type=bind,src='+str(sdk)+',dst=/out',args.builder_image,'/opt/voiceprobe/venv/bin/python','-c',code,json.dumps(PINS),str(os.getuid()),str(os.getgid())])
+    run_container(docker,['--platform','linux/'+('arm64' if args.platform=='debian-13-arm64-cp313' else 'amd64'),'--pull=never','--mount','type=bind,src='+str(sdk)+',dst=/out',args.builder_image,'/opt/voiceprobe/venv/bin/python','-c',code,str(os.getuid()),str(os.getgid())])
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with args.output.open('wb') as raw,gzip.GzipFile(filename='',mode='wb',fileobj=raw,mtime=0) as zipped,tarfile.open(fileobj=zipped,mode='w') as archive:
         for path in sorted(sdk.rglob('*')):

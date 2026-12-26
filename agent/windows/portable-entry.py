@@ -32,7 +32,7 @@ def self_test():
         endpoint.libStart()
         endpoint.audDevManager().setNullDev()
         codecs = [codec.codecId for codec in endpoint.codecEnum2()]
-        if endpoint.libVersion().full != '2.16' or not all(any(c.startswith(p) for c in codecs) for p in ('G722/', 'PCMA/', 'PCMU/')):
+        if endpoint.libVersion().full != '2.18' or not all(any(c.startswith(p) for c in codecs) for p in ('G722/', 'PCMA/', 'PCMU/')):
             raise RuntimeError('Moteur SIP ou codecs incompatibles.')
         return {'result': 'VERIFIED_SUCCESS', 'platform': platform.system(),
                 'architecture': platform.machine(), 'python': platform.python_version(),

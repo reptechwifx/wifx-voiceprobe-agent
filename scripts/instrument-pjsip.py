@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply additive receiver observation to the pinned PJSIP 2.16 source only."""
+"""Apply additive receiver observation to the pinned PJSIP 2.18 source only."""
 import hashlib
 from pathlib import Path
 import sys
@@ -12,7 +12,7 @@ def replace(root, name, old, new, count=1):
 
 
 def correct_rtcp(root, header):
-    """Patch exact 2.16 contexts; binary ABI changes require complete rebuilding."""
+    """Patch exact 2.18 contexts; binary ABI changes require complete rebuilding."""
     replace(root, 'pjmedia/src/pjmedia/rtcp.c', '#include <pjmedia/rtcp.h>', '#include <pjmedia/rtcp.h>\n#include "voiceprobe_rtcp_safe.h"')
     replace(root, 'pjmedia/include/pjmedia/rtcp.h', '    pj_int32_t              transit;', '    pj_uint32_t             transit;')
     replace(root, 'pjmedia/include/pjmedia/rtcp.h', '    pj_uint32_t             jitter;', '''    pj_uint64_t             jitter;
@@ -25,7 +25,9 @@ def correct_rtcp(root, header):
     replace(root, 'pjmedia/src/pjmedia/rtcp.c', '    sess->transit = 0;', '    sess->transit = 0;\n    sess->voiceprobe_transit_valid = 0;')
     replace(root, 'pjmedia/src/pjmedia/rtcp.c', '    pj_int32_t transit;', '    pj_uint32_t transit;')
     replace(root, 'pjmedia/src/pjmedia/rtcp.c', '''        pj_get_timestamp(&ts);
-        ts.u64 = ts.u64 * sess->clock_rate / sess->ts_freq.u64;
+        ts.u64 = (ts.u64 / sess->ts_freq.u64) * sess->clock_rate +
+                 (ts.u64 % sess->ts_freq.u64) * sess->clock_rate /
+                 sess->ts_freq.u64;
         arrival = ts.u32.lo;''', '''        pj_timestamp frequency;
         if (pj_get_timestamp(&ts) != PJ_SUCCESS ||
             pj_get_timestamp_freq(&frequency) != PJ_SUCCESS ||
@@ -81,15 +83,20 @@ def correct_rtcp(root, header):
 ''' + s[b:]
     s = s.replace('    /* Update timestamp of last RX RTP packet */', 'voiceprobe_rx_end:\n    /* Update timestamp of last RX RTP packet */')
     p.write_text(s)
-    # The original variance path casts a squared microsecond delta to int.
-    # Preserve the statistic instead of overflowing at ~46 ms delta.
+    # 2.18 already clamps the mean and widens the variance. Keep these guards.
+    # Double precision avoids losing small variations on large microsecond values.
     replace(root, 'pjlib/include/pj/math.h', '#include <pj/string.h>', '#include <pj/string.h>\n#include <math.h>')
     replace(root, 'pjlib/include/pj/math.h', 'float            fmean_;', 'double           fmean_;')
     replace(root, 'pjlib/include/pj/math.h', 'float            delta;', 'double           delta;')
     replace(root, 'pjlib/include/pj/math.h', 'delta = (float)val - stat->fmean_;', 'delta = (double)val - stat->fmean_;')
     replace(root, 'pjlib/include/pj/math.h', 'delta/(float)stat->n', 'delta/(double)stat->n')
-    replace(root, 'pjlib/include/pj/math.h', 'stat->m2_ += (int)(delta * ((float)val-stat->fmean_));', 'stat->m2_ += (pj_highprec_t)delta * ((pj_highprec_t)val-stat->fmean_);')
-    replace(root, 'pjlib/include/pj/math.h', 'return (pj_isqrt((unsigned)(stat->m2_/stat->n)));', '#if PJ_HAS_FLOATING_POINT\n    return (unsigned)sqrt(stat->m2_ > 0 ? stat->m2_/stat->n : 0);\n#else\n    return (pj_isqrt((unsigned)(stat->m2_/stat->n)));\n#endif')
+    replace(root, 'pjlib/include/pj/math.h', 'stat->m2_ += (pj_highprec_t)(delta * ((float)val-stat->fmean_));', 'stat->m2_ += (pj_highprec_t)delta * ((pj_highprec_t)val-stat->fmean_);')
+    replace(root, 'pjlib/include/pj/math.h', '    /* Scale to fit pj_isqrt():', '''#if PJ_HAS_FLOATING_POINT
+    if (var >= 4294967295.0 * 4294967295.0)
+        return 0xFFFFFFFF;
+    return (unsigned)sqrt(var);
+#endif
+    /* Scale to fit pj_isqrt():''')
     (root/'pjmedia/src/pjmedia/voiceprobe_rtcp_safe.h').write_bytes(header.read_bytes())
     (root/'voiceprobe-rtcp-patch.sha256').write_text(hashlib.sha256(Path(__file__).read_bytes()).hexdigest()+'\n')
     (root/'voiceprobe-rtcp-safe.sha256').write_text(hashlib.sha256(header.read_bytes()).hexdigest()+'\n')
@@ -103,7 +110,10 @@ def instrument(root, header):
     old='                                &frame_type, &bit_info, &rtp_ts, NULL);'
     new=old+'\n        vp_playout(c_strm, frame_type, frame_type == PJMEDIA_JB_NORMAL_FRAME || frame_type == PJMEDIA_JB_MISSING_FRAME ? 1 : (samples_required-samples_count+samples_per_frame-1)/samples_per_frame);'
     # Only the linear PCM path is used by the supported codecs.
-    p=root/'pjmedia/src/pjmedia/stream.c';s=p.read_text();assert old in s;s=s.replace(old,new,1);p.write_text(s)
+    p=root/'pjmedia/src/pjmedia/stream.c';s=p.read_text()
+    if s.count(old) != 2 or s.index(old) < s.index('static pj_status_t get_frame('):
+        raise ValueError('Linear jitter buffer observation point differs')
+    s=s.replace(old,new,1);p.write_text(s)
     replace(root,'pjmedia/src/pjmedia/stream_imp_common.c','    pj_bool_t pkt_discarded = PJ_FALSE;','    pj_bool_t pkt_discarded = PJ_FALSE;\n#ifdef AUDIO_STREAM\n    pj_timestamp vp_arrival;\n    pj_get_timestamp(&vp_arrival);\n#endif')
     replace(root,'pjmedia/src/pjmedia/stream_imp_common.c','    /* Pass it to specific stream for further processing. */','''#ifdef AUDIO_STREAM
     vp_rx(c_strm, hdr, &vp_arrival);

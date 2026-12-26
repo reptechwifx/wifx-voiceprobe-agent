@@ -1,6 +1,6 @@
 {
   "data_schema": 1,
-  "pjsip_version": "2.16",
+  "pjsip_version": "2.18",
   "legacy_native_main_sha256": [
     "4eb79eb3e132ca033689b75d06f559d9a012657ac0dfd14e5731b03b45a30a32"
   ],
@@ -14,5 +14,7 @@
     "armhf",
     "docker-arm64",
     "physical-synology"
-  ]
+  ],
+  "pjsip_revision": "24abb0677caced2713848078e24611a7ce6d1692",
+  "pjsip_source_sha256": "ec4a69bb6d3a69a10fdce2a15007bee90b04a9bdf36e265e5ff4eb208f17e24b"
 }

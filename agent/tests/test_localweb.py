@@ -72,6 +72,22 @@ class LocalWebTest(unittest.TestCase):
     def csrf(self):
         _, _, body = self.request('GET', '/')
         return re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+    def test_theme_loads_before_styles_on_all_local_pages(self):
+        _, _, login = self.request('GET', '/login')
+        self.assertIn('data-theme-switch', login)
+        self.assertLess(login.index('/assets/theme.js'), login.index('/assets/style.css'))
+        for asset, mime in [('theme.js','text/javascript'),('theme-moon.svg','image/svg+xml'),
+                            ('theme-sun.svg','image/svg+xml')]:
+            status, headers, text = self.request('GET', '/assets/'+asset)
+            self.assertEqual(status, 200)
+            self.assertTrue(headers['Content-Type'].startswith(mime))
+            self.assertIn('voiceProbeTheme' if asset.endswith('js') else '<svg', text)
+        self.assertNotEqual(self.request('GET', '/assets/../src/main.py')[0], 200)
+        self.login()
+        _, _, dashboard = self.request('GET', '/')
+        self.assertIn('data-theme-switch', dashboard)
+        self.assertLess(dashboard.index('/assets/theme.js'), dashboard.index('/assets/style.css'))
+
     def test_graphical_login_preserves_password_and_rotates_session(self):
         status, _, body = self.request('GET', '/login')
         self.assertEqual(status, 200)

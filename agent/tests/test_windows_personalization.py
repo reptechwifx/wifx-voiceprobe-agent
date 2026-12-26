@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 
 
-def template():
+def template(pyver=313, dll=b'python313.dll'):
     raw = bytearray(512)
     raw[:2] = b'MZ'; struct.pack_into('<I', raw, 60, 64)
     raw[64:68] = b'PE\0\0'
@@ -34,7 +34,7 @@ def template():
     struct.pack_into('<II', raw, 344, 128, 384)
     # One bounded zero-size archive member, TOC padded to 16 bytes.
     toc = struct.pack('!IIIIBc', 32, 0, 0, 0, 0, b's') + b'entry\0'+b'\0'*8
-    return bytes(raw)+toc+struct.pack('!8sIIII64s', package.COOKIE, len(toc)+88, 0, len(toc), 313, b'python313.dll')
+    return bytes(raw)+toc+struct.pack('!8sIIII64s', package.COOKIE, len(toc)+88, 0, len(toc), pyver, dll)
 
 
 class OverlayTests(unittest.TestCase):
@@ -43,6 +43,16 @@ class OverlayTests(unittest.TestCase):
         self.envelope = b'{"key_id":"test","payload":"eA==","signature":"eA=="}'
         self.nonce = '1'*64
         self.personal = package.personalize(self.original, self.envelope, self.nonce)
+
+    def test_current_and_legacy_templates_require_the_matching_python_dll(self):
+        for number in (313, 314):
+            library = f'python{number}.dll'.encode()
+            raw = template(number, library)
+            value = package.extract(package.personalize(raw, self.envelope, self.nonce))
+            self.assertEqual(value['template_sha256'], hashlib.sha256(raw).hexdigest())
+        for number, dll in ((314, b'python313.dll'), (313, b'python314.dll'), (312, b'python312.dll')):
+            with self.assertRaises(ValueError):
+                package.validate_template(template(number, dll))
 
     def test_roundtrip_exact_template_and_document(self):
         value = package.extract(self.personal)
@@ -140,6 +150,18 @@ class WorkerTests(unittest.TestCase):
         for name, obj in [('job.json',self.job),('catalog.json',self.catalog)]:
             (self.root/name).write_bytes(package.canonical(obj))
         return worker.prepare(self.root/'job.json',self.root/'catalog.json',self.root/'output')
+
+    def test_qualified_030_worker_accepts_new_template_and_provision(self):
+        entry = self.catalog['templates']['lab-test']
+        original = json.loads(base64.b64decode(self.job['provisioning']['payload']))
+        raw = template(314, b'python314.dll')
+        (self.root/'template.exe').write_bytes(raw)
+        entry.update(agent_version='0.9-030', sha256=hashlib.sha256(raw).hexdigest())
+        self.job['template_sha256'] = entry['sha256']
+        payload = package.canonical({**original, 'agent_version': '0.9-030', 'artifact_template_sha256': entry['sha256']})
+        self.job['provisioning'].update(payload=base64.b64encode(payload).decode(),
+            signature=base64.b64encode(self.key.sign(payload, padding.PKCS1v15(), hashes.SHA256())).decode())
+        self.assertEqual('VERIFIED_ARTIFACT', self.run_worker()['status'])
 
     def test_signed_job_creates_only_single_executable_and_safe_receipt(self):
         result=self.run_worker()

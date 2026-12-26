@@ -90,7 +90,8 @@ bootstrap_hash() {
  [ "$bootstrap_actual" = "$1" ] || { printf 'SHA-256 incorrect ; aucun artefact exécuté.\n' >&2; exit 1; }
 }
 bootstrap_fetch bootstrap.manifest "$bootstrap_temp/bootstrap.manifest" 262144
-bootstrap_fetch bootstrap.sig "$bootstrap_temp/bootstrap.sig" 4096
+bootstrap_fetch bootstrap.sig "$bootstrap_temp/bootstrap.sig" @SIGNATURE_BYTES@
+[ "$(wc -c < "$bootstrap_temp/bootstrap.sig")" -eq @SIGNATURE_BYTES@ ] || exit 1
 openssl dgst -sha256 -verify "$bootstrap_temp/signing.pem" -signature "$bootstrap_temp/bootstrap.sig" "$bootstrap_temp/bootstrap.manifest" >/dev/null
 bootstrap_manager=''; bootstrap_manager_sha=''; bootstrap_image=''; bootstrap_image_sha=''; bootstrap_reference=''; bootstrap_schema=''; bootstrap_expires=''; bootstrap_id1=''; bootstrap_id2=''
 bootstrap_seen=':'
@@ -133,7 +134,8 @@ for bootstrap_file in "$bootstrap_manager" "$bootstrap_image"; do
 done
 # The application image remains unchanged when only its root manager is repaired.
 bootstrap_fetch manager.manifest "$bootstrap_temp/manager.manifest" 16384
-bootstrap_fetch manager.sig "$bootstrap_temp/manager.sig" 4096
+bootstrap_fetch manager.sig "$bootstrap_temp/manager.sig" @SIGNATURE_BYTES@
+[ "$(wc -c < "$bootstrap_temp/manager.sig")" -eq @SIGNATURE_BYTES@ ] || exit 1
 openssl dgst -sha256 -verify "$bootstrap_temp/signing.pem" -signature "$bootstrap_temp/manager.sig" "$bootstrap_temp/manager.manifest" >/dev/null
 bootstrap_seen=':'; bootstrap_manager_sequence=''; bootstrap_manager_revision=''; bootstrap_manager_bytes=''; bootstrap_manager_expires=''; bootstrap_manager_schema=''; bootstrap_manager_origin=''
 while IFS='=' read -r bootstrap_key bootstrap_value; do

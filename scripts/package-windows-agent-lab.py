@@ -32,7 +32,14 @@ def package(args):
     if args.output.exists():
         raise ValueError('Destination immuable déjà présente.')
     proof = json.loads(args.audit.read_text(encoding='utf-8'))
+    if not isinstance(proof, dict):
+        raise ValueError('Structure de l’audit invalide.')
     receipt_path = getattr(args, 'build_receipt', None)
+    # The first unsigned LAB templates predate build receipts.
+    runtime = (None, None)
+    if receipt_path is None and proof.get('agent_version', '0.9-004') not in (
+            '0.9-004', '0.9-007', '0.9-008', '0.9-009', '0.9-021', '0.9-023', '0.9-024', '0.9-027'):
+        raise ValueError('Reçu de construction Windows obligatoire pour cette version.')
     portable_version = '0.1.0-lab'
     if receipt_path is not None:
         if receipt_path.is_symlink() or not receipt_path.is_file():
@@ -61,12 +68,43 @@ def package(args):
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError('Répertoire régulier requis : SDK, licences et sources correspondantes.')
     if receipt_path is not None:
+        # The initial 0.2.0 LAB receipt only identifies the EXE and its source.
+        if (portable_version, receipt['agent_version']) == ('0.2.0-lab', '0.9-004') and 'pjsip_binding' not in receipt:
+            runtime = (None, None)
+        else:
+            binding = receipt.get('pjsip_binding')
+            sdk = json.loads((args.sdk/'binary.json').read_text(encoding='utf-8'))
+            if not isinstance(binding, dict) or not isinstance(sdk, dict):
+                raise ValueError('Reçu et inventaire du SDK Windows requis.')
+            runtime = (receipt.get('python'), binding.get('pjsip'))
+            if not all(isinstance(value, str) for value in runtime):
+                raise ValueError('Versions Python/PJSIP invalides.')
+            abi = {('3.13.16', '2.16'): 'cp313', ('3.14.11', '2.18'): 'cp314'}.get(runtime)
+            members = proof.get('members')
+            binary_hash = sha(args.sdk/'_pjsua2.pyd')
+            if ((receipt['agent_version'] == '0.9-030' and abi != 'cp314')
+                    or abi is None or binding.get('python') != runtime[0] or binding.get('python_abi') != abi
+                    or any(sdk.get(k) != binding.get(k) for k in ('pjsip', 'python', 'python_abi'))
+                    or binding.get('binding_sha256') != binary_hash
+                    or binding.get('wrapper_sha256') != sha(args.sdk/'pjsua2.py')
+                    or not isinstance(members, list)
+                    or [m.get('sha256') for m in members if isinstance(m, dict)
+                        and str(m.get('name', '')).endswith('_pjsua2.pyd')] != [binary_hash]):
+                raise ValueError('Versions Python/PJSIP, SDK ou module embarqué non concordants.')
+            if receipt['agent_version'] == '0.9-030':
+                if __name__ == '__main__':
+                    from windows_lab_runtime import check_members
+                else:
+                    from scripts.windows_lab_runtime import check_members
+                check_members(members)
         source_hashes = receipt.get('source_sha256')
         if not isinstance(source_hashes, dict) or not source_hashes:
             raise ValueError('Empreintes de sources absentes du reçu Windows.')
         for name, expected in source_hashes.items():
+            if not isinstance(name, str) or not name.startswith('agent/') or '..' in PurePosixPath(name).parts:
+                raise ValueError('Chemin de source Windows invalide.')
             source = args.sources/name
-            if (not isinstance(name, str) or not name.startswith('agent/') or '..' in PurePosixPath(name).parts
+            if (not source.resolve().is_relative_to(args.sources.resolve())
                     or not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected)
                     or not source.is_file() or source.is_symlink() or sha(source) != expected):
                 raise ValueError('Source Windows différente du binaire construit.')
@@ -109,7 +147,7 @@ def package(args):
     args.output.mkdir(mode=0o700, parents=True)
     manifest = {'schema': 'wifx-windows-lab-distribution-v1', 'qualification': 'LAB_UNSIGNED_NOT_FOR_CLIENTS',
                 'agent_version': agent_version, 'portable_version': portable_version, 'architecture': 'AMD64',
-                'python': '3.13.16', 'pjsip': '2.16', 'authenticode': False,
+                'python': runtime[0], 'pjsip': runtime[1], 'authenticode': False,
                 'files': {name: {'sha256': sha(path), 'bytes': path.stat().st_size} for name, path in sorted(files.items())}}
     mf = args.output/'manifest.json';mf.write_text(json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2)+'\n')
     pub = args.output/'manifest-public.pem'

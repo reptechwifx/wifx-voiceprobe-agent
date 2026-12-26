@@ -76,14 +76,15 @@ int main(void) {
         self.assertEqual(self.calculate([f'u {n} 0 {r}' for n,r in values]),expected)
 
     def test_patch_applies_only_to_pinned_source_and_math_variance_stays_finite(self):
-        archive = Path(os.environ.get('VP_PJSIP_ARCHIVE', ROOT/'var/quality017-lab/pjproject-2.16.tar.gz'))
+        source=json.loads((ROOT/'agent/installer/compatibility.json').read_text())
+        archive = Path(os.environ.get('VP_PJSIP_ARCHIVE', ROOT/('var/pjproject-'+source['pjsip_revision']+'.tar.gz')))
         if not archive.exists():
             self.skipTest('Pinned PJSIP archive required')
         import hashlib
-        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),'3af2e481d51aaa095897820fa2ee26c30e530590c6ca56d23e4133bbdad369eb')
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),source['pjsip_source_sha256'])
         with tarfile.open(archive) as a:
             a.extractall(self.path,filter='data')
-        root=self.path/'pjproject-2.16'
+        root=self.path/('pjproject-'+source['pjsip_revision'])
         spec=importlib.util.spec_from_file_location('instrument',ROOT/'scripts/instrument-pjsip.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         module.instrument(root,ROOT/'agent/installer/rtp-observer.h')
@@ -94,7 +95,7 @@ int main(void) {
         text=(root/'pjlib/include/pj/math.h').read_text()
         a=text.index('typedef struct pj_math_stat');b=text.index('/** @} */',a)
         source=self.path/'statistics.c'
-        source.write_text('#include <stdio.h>\n#include <string.h>\n#include <math.h>\n#define PJ_HAS_FLOATING_POINT 1\n#define PJ_INLINE(t) static t\n#define pj_bzero(p,n) memset(p,0,n)\ntypedef double pj_highprec_t;\n'+text[a:b]+r'''
+        source.write_text('#include <stdio.h>\n#include <string.h>\n#include <math.h>\n#define PJ_MAXINT32 2147483647\n#define PJ_HAS_FLOATING_POINT 1\n#define PJ_INLINE(t) static t\n#define pj_bzero(p,n) memset(p,0,n)\ntypedef double pj_highprec_t;\n'+text[a:b]+r'''
 int main(void) {
  pj_math_stat s;pj_math_stat_init(&s);pj_math_stat_set_stddev(&s,0);pj_math_stat_init(&s);
  pj_math_stat_update(&s,0);pj_math_stat_update(&s,2000000);pj_math_stat_update(&s,1000000);

@@ -71,11 +71,11 @@ class OfficialUpdaterRelayTest(unittest.TestCase):
         self.assertEqual('failed',json.loads((self.manager.data/'.remote-update-result.json').read_text())['state'])
 
     def test_docker_relay_has_a_fixed_updater_command_and_no_agent_healthcheck(self):
-        self.manager.settings={'release':{'version':'0.9-008'}}
+        self.manager.settings={'release':{'version':'0.9-008','docker':{'image_ids':['sha256:fixture']}}}
         self.manager.cfg=self.manager.data/'config.json';self.manager.cfg.write_text('{}')
         self.manager.settings_path=self.manager.code/'management.json';self.manager.settings_path.write_text('{}')
         self.manager.args=types.SimpleNamespace(backend='docker',instance='lab008',data_root=str(self.root))
-        engine=Mock();engine.call.side_effect=[None,{'Id':'lab-relay'},None]
+        engine=Mock();engine.call.side_effect=[None,{'Id':'b'*64},{}]
         self.manager.backend=types.SimpleNamespace(engine=engine,capture=lambda:{'local_image_id':'sha256:fixture'})
         real_stat=Path.stat
         def root_stat(path,*args,**kwargs):
@@ -89,10 +89,138 @@ class OfficialUpdaterRelayTest(unittest.TestCase):
         self.assertEqual('remote-watch',config['Cmd'][1])
         self.assertNotIn('sh',config['Entrypoint'])
         self.assertEqual('voiceprobe-agent-remote-updater',config['Labels']['net.wifx.project'])
+        self.assertTrue(config['HostConfig']['ReadonlyRootfs'])
+        self.assertEqual(['ALL'],config['HostConfig']['CapDrop'])
+        self.assertEqual({'CHOWN','DAC_OVERRIDE','FOWNER'},set(config['HostConfig']['CapAdd']))
+        self.assertIn('/var/lib/voiceprobe',config['HostConfig']['Tmpfs'])
+        self.assertIn('TMPDIR='+str(self.manager.code),config['Env'])
 
     def test_resume_uses_root_journal_and_preserves_same_operation(self):
         self.save();self.manager.remote_result(self.request,'running');self.save(self.request|{'expires':time.time()-1000})
         self.assertEqual('VERIFIED_SUCCESS',self.manager.remote_apply());self.manager.recover.assert_called_once();self.manager.update.assert_called_once()
+
+
+class WorkerReplacement(unittest.TestCase):
+    """A model of the two managed workers, without a Docker socket."""
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root=Path(tmp.name)
+        self.old='1'*64
+        self.new='2'*64
+        self.previous='sha256:'+'a'*64
+        self.active='sha256:'+'b'*64
+        self.manager=manage.Manager.__new__(manage.Manager)
+        self.manager.code=root
+        self.manager.settings_path=root/'management.json'
+        self.manager.settings={'previous':{'backend':{'local_image_id':self.previous},
+                                           'release':{'docker':{'image_ids':[self.previous]}}},
+                               'release':{'docker':{'image_ids':[self.active]}}}
+        manage.atomic(self.manager.settings_path,self.manager.settings)
+        self.manager.args=types.SimpleNamespace(backend='docker',instance='lab',data_root=str(root))
+        self.manager.backend=types.SimpleNamespace(engine=self,inspect=lambda:{'Image':self.active,'State':{'Running':True}})
+        self.items={};self.events=[];self.fail_rename=False
+        self.worker=manage.DockerWorker(self.manager,True)
+        self.populate()
+
+    def populate(self):
+        w=self.worker
+        self.items={w.name:{'Id':self.old,'Image':self.previous,'State':{'Running':True},
+                     'Config':{'User':'0:0','Cmd':w.command+([] if w.remote else ['--at','15:30']),
+                               'Labels':dict(w.labels),'Entrypoint':['python3']},
+                     'HostConfig':{'NetworkMode':'host','Binds':list(w.binds)}}}
+
+    def call(self,verb,path,config=None):
+        ref,_,action=path[len('/containers/'):].partition('/')
+        if verb=='POST' and ref.startswith('create?name='):
+            name=ref.split('=')[1]
+            self.assertNotIn(name,self.items)
+            self.assertEqual(self.active,config['Image'])
+            self.items[name]={'Id':self.new,'Image':self.active,'Config':config,'State':{'Running':False},
+                              'HostConfig':config['HostConfig']}
+            self.events.append('create')
+            return {'Id':self.new}
+        cid=ref.split('?')[0]
+        name=next((n for n,item in self.items.items() if item['Id']==cid),cid)
+        item=self.items.get(name)
+        if verb=='GET':
+            self.assertEqual('json',action)
+            return item
+        self.assertIsNotNone(item)
+        if verb=='DELETE':
+            self.assertEqual(self.old+'?v=false&force=false',ref)
+            self.assertFalse(item['State']['Running'])
+            self.events.append('delete-old')
+            del self.items[name]
+        elif action.startswith('rename?name='):
+            if self.fail_rename and cid==self.new:raise manage.Failure('rename')
+            destination=action.split('=')[1]
+            self.assertNotIn(destination,self.items)
+            self.items[destination]=self.items.pop(name)
+            self.events.append('rename')
+        elif action=='stop?t=30':
+            self.assertEqual(self.old,cid)
+            self.assertTrue(self.items[self.worker.name]['State']['Running'])
+            self.assertEqual(self.new,self.items[self.worker.name]['Id'])
+            item['State']['Running']=False
+            self.events.append('stop-old')
+        elif action=='start':
+            self.assertEqual(self.new,cid)
+            item['State']['Running']=True
+            self.events.append('start-new')
+        else:self.fail(path)
+        return {}
+
+    def test_new_worker_must_be_live_before_handover_and_replay_is_idempotent(self):
+        self.manager.refresh_workers()
+        self.assertEqual(['create','start-new'],self.events)
+        self.worker.take_over(self.old)
+        self.worker.take_over(self.old)
+        self.manager.refresh_workers()
+        self.assertEqual(['create','start-new','rename','rename','stop-old','delete-old'],self.events)
+        self.assertEqual(self.active,self.items[self.worker.name]['Image'])
+
+    def test_refuse_foreign_or_extra_mounts_and_unknown_previous_digest(self):
+        for change in ('instance','bind','command','image','inactive','extra-capability'):
+            self.populate()
+            item=self.items[self.worker.name]
+            if change=='instance':item['Config']['Labels']['net.wifx.instance']='elsewhere'
+            if change=='bind':item['HostConfig']['Binds'].append('/other:/other:ro')
+            if change=='command':item['Config']['Cmd']=['different']
+            if change=='image':item['Image']='unknown'
+            if change=='inactive':item['State']['Running']=False
+            if change=='extra-capability':item['HostConfig']['CapAdd']=['SYS_ADMIN']
+            self.manager.refresh_workers()
+            self.assertFalse(self.events)
+
+    def test_rename_failure_leaves_original_running_then_resumes(self):
+        self.manager.refresh_workers()
+        self.fail_rename=True
+        with self.assertRaisesRegex(manage.Failure,'rename'):self.worker.take_over(self.old)
+        self.assertTrue(self.items[self.worker.name]['State']['Running'])
+        self.assertEqual(self.old,self.items[self.worker.name]['Id'])
+        self.assertNotIn('stop-old',self.events)
+        self.fail_rename=False
+        self.worker.take_over(self.old)
+        self.assertEqual(self.new,self.items[self.worker.name]['Id'])
+
+    def test_scheduler_keeps_utc_slot_and_last_execution_day(self):
+        self.worker=manage.DockerWorker(self.manager,False)
+        self.populate()
+        self.items[self.worker.name]['HostConfig']['Binds'].append(self.worker.root+':/var/lib/voiceprobe:rw')
+        path=self.manager.code/'schedule.json'
+        plan={'enabled':True,'at_utc':'15:30','last_day':'2026-12-26'}
+        manage.atomic(path,plan)
+        self.manager.refresh_workers()
+        self.worker.take_over(self.old)
+        self.assertEqual(plan,manage.private_json(path))
+        self.assertEqual(['--at','15:30'],self.items[self.worker.name]['Config']['Cmd'][-2:])
+
+    def test_no_stop_when_replacement_does_not_match_the_signed_target(self):
+        self.manager.refresh_workers()
+        self.items[self.worker.name+'-next']['Image']='different'
+        with self.assertRaises(manage.Failure):self.worker.take_over(self.old)
+        self.assertEqual(['create','start-new'],self.events)
 
 
 if __name__=='__main__':unittest.main()

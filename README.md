@@ -1,5 +1,21 @@
 # WIFX Voice Probe Agent
 
+## Candidat 0.9-030 et installateur 1.0.6
+
+Le numéro présent dans les sources ne change pas le canal d’installation. Attendre une promotion signée avant de demander une mise à jour depuis la fiche Agent. Les installations qui ont déjà activé le relais local utilisent ce même relais. Un Agent sans relais a besoin de l’amorçage local initial.
+
+Pour une nouvelle installation, suivre la [vérification du lanceur signé avant exécution](docs/installation/agent-public-template.md). La [procédure de maintenance](docs/mise-a-jour.md) décrit la relève des auxiliaires Docker. Les instructions de téléchargement direct des anciennes notes ci-dessous sont historiques.
+
+- Linux natif et Docker utilisent PJSIP 2.18 avec les correctifs verrouillés dans `agent/installer/compatibility.json`. Le port de gestion reste 18441. Les builds natifs ciblent Debian 12 AMD64, Ubuntu 24.04 AMD64 et Debian 13 ARM64. Docker reste limité à AMD64.
+- La chronologie de réception RTP conserve les pertes par seconde, le premier repère UTC disponible dans chaque fenêtre et les changements de séquence. Les compteurs et les durées suivent une horloge monotone. Une fenêtre marquée par un saut UTC d’au moins 250 ms garde ses compteurs et sa position relative. La fenêtre suivante utilise sa propre lecture UTC. La moyenne RTT provient du RTCP cumulé au moment de l’échantillon. Une absence de mesure reste explicite. Les deux secondes des anciennes fenêtres ne sont pas subdivisées.
+- Les pages locales proposent un thème clair ou sombre. Le réglage reste dans le navigateur pour cette origine.
+- Une nouvelle installation ou un changement d’adresse conserve la politique de gestion de l’hôte. Le gestionnaire refuse les signatures incorrectes, les versions incompatibles et les contenus différents sous une séquence réutilisée. Le retour à une version antérieure est conditionné par la compatibilité des rapports, du réseau et des données.
+- L’exécutable Windows 0.5.1-LAB est réservé à la qualification. Il ne reçoit aucun paquet Linux. La signature de distribution ne remplace pas Authenticode.
+
+Si le gestionnaire ne peut pas prouver l’absence d’appel, suspendre la maintenance, conserver le service et consulter `sudo voiceprobe-agent diagnose`. Après le rétablissement d’un état récent, reprendre avec `sudo voiceprobe-agent update --strict --check`. Un Agent historique de provenance inconnue exige une migration supervisée, sans suppression de verrou ni arrêt forcé.
+
+Les sources correspondantes livrent un inventaire et les empreintes d’origine. `SOURCE-REVIEW.json` identifie individuellement les données de test tierces retirées avant redistribution. Pour reproduire les builds sur un poste isolé, récupérer les archives originales selon `SOURCE-INVENTORY.json` et les reçus Alpine, puis comparer les empreintes avant compilation.
+
 ## Bêta 0.9-027 — pertes RTP dans le temps
 
 L'Agent 027 enregistre, pour chaque réception, une chronologie compacte des

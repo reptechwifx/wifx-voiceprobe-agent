@@ -1,8 +1,10 @@
 # Windows portable — en cours de qualification
 
-Agent Bêta 0.9-004 · adaptation portable 0.2.0-LAB · Windows x64.
+Agent 0.9-030 · adaptation portable 0.5.1-LAB · Windows x64.
 
-**Aucun EXE destiné aux clients n’est publié.** Le candidat Phase 2 est réservé au laboratoire. Il ne possède pas de signature Authenticode WIFX reconnue. Les Releases Linux/Docker existantes restent disponibles et immuables ; leurs commandes ne changent pas.
+**Aucun EXE destiné aux clients n’est publié.** Le candidat reste réservé au laboratoire. Il ne possède pas de signature Authenticode WIFX reconnue.
+
+Le modèle 0.5.1-LAB utilise CPython 3.14.11, PJSIP 2.18 et SQLite 3.55.0. L’archive d’essai ne contient aucune invitation. Chaque intervention de test requiert une personnalisation par le Controller. Pour changer de version, générer une nouvelle intervention Windows. Le mécanisme de mise à jour Linux et Docker ne s’applique pas à cette famille. La qualification historique de la phase 2 ci-dessous porte sur 0.2.0-LAB.
 
 ## Utilisation préparée pour le technicien
 

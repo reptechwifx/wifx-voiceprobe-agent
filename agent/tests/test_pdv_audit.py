@@ -32,6 +32,23 @@ def empirical_p95(values):
     return values[(95*len(values)+99)//100-1] - values[0]
 
 
+def histogram_p95(timing):
+    """Independent oracle for the historical, non-operational 8 kHz diagnostic."""
+    if not timing['clock_stable'] or timing['histogram']['count'] < 2:
+        return None
+    h = timing['histogram']
+    if (timing['method'], timing['representation'], h['resolution_ms']) != (
+            'rtp-arrival-v1', 'transit-histogram-v1', .25):
+        raise ValueError('Unexpected histogram format')
+    # Expand the small synthetic histograms to check the upper edge of the
+    # selected bin independently of the Controller's cumulative rank loop.
+    edges = [(.25 * (index + 1)) for index, count in h['bins'] for _ in range(count)]
+    if len(edges) != h['count'] or edges != sorted(edges):
+        raise ValueError('Inconsistent histogram counts or order')
+    p95 = edges[(95*len(edges)+99)//100-1]
+    return round(max(0, min(h['max_ms'], p95) - h['min_ms']), 3)
+
+
 def save_pcap(path, rows):
     """Deterministic Ethernet/IP/UDP/PCMA trace, for external Wireshark replay."""
     def checksum(data):
@@ -92,9 +109,15 @@ class PdvAuditTest(unittest.TestCase):
                 quality.add(o, 'PCMA/8000')
         snapshot = quality.snapshot('PCMA/8000')
         metrics = {'established':True, 'rtp':{'codec':'PCMA/8000','rtp_clock_hz':8000,'rx':snapshot}}
-        # The retained forensic function is identical to the pre-withdrawal PDV.
-        php = "require 'controller/app/Support/VoipEstimate.php'; $m=json_decode(stream_get_contents(STDIN),true); $f=method_exists(App\\Support\\VoipEstimate::class,'diagnosticPdv')?'diagnosticPdv':'pdv'; echo json_encode(App\\Support\\VoipEstimate::$f($m));"
-        pdv = json.loads(subprocess.run(['php','-r',php],input=json.dumps(metrics),cwd=ROOT,text=True,capture_output=True,check=True).stdout)
+        independent = histogram_p95(snapshot['timing'])
+        pdv = {'p95_ms': independent, 'operational': False, 'source': 'test-histogram-oracle'}
+        # The standalone Agent source tree has no Controller. In the full
+        # workspace always check the actual forensic PHP function as well.
+        if (ROOT/'controller').is_dir() or (ROOT/'agent/public').is_dir():
+            php = "require 'controller/app/Support/VoipEstimate.php'; $m=json_decode(stream_get_contents(STDIN),true); echo json_encode(App\\Support\\VoipEstimate::diagnosticPdv($m));"
+            pdv = json.loads(subprocess.run(['php','-r',php],input=json.dumps(metrics),cwd=ROOT,text=True,capture_output=True,check=True).stdout)
+            self.assertFalse(pdv['operational'])
+            self.assertEqual(independent, pdv['p95_ms'])
         # The oracle knows actual emission times, independent of RTP timestamps.
         unique = {(p['ssrc'],p['seq']):p for p in reversed(rows)}
         expected = empirical_p95([p['arrival_ms']-p['emission_ms'] for p in unique.values()])

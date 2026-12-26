@@ -1,6 +1,14 @@
 # Windows portable — sécurité et limites
 
-Ce document décrit le candidat 0.2.0-LAB. Il ne constitue pas une annonce de disponibilité client. Le parcours opérateur est décrit dans [Windows portable](windows-portable.md).
+Le parcours opérateur est décrit dans [Windows portable](windows-portable.md).
+
+## Construction du modèle 0.5.1-LAB
+
+Le contrôle du modèle impose les empreintes de CPython, SQLite, libffi et OpenSSL dans l’inventaire extrait du PE. Les copies ambiguës, les chemins de développement privés et les clés privées sont refusés. La signature Authenticode de l’application et sa validation sur un poste client restent à effectuer avant toute distribution client.
+
+Vérifier le SHA3-256 de [l’amalgame officiel 3.55.0](https://sqlite.org/2026/sqlite-amalgamation-3550000.zip) sur la [page de téléchargement SQLite](https://sqlite.org/download.html). Utiliser `sh scripts/build-sqlite-windows.sh sqlite-amalgamation-3550000.zip sortie` dans le constructeur AMD64 MinGW employé pour le SDK PJSIP. Le répertoire de sortie doit être vide. Le script contrôle le SHA-256, active la protection de la pile, vérifie ASLR, NX et les bibliothèques système importées. Monter les entrées en lecture seule et couper le réseau du constructeur.
+
+Dans le répertoire de travail privé, préparer une copie du SDK PSF NuGet 3.14.11 par `python3 scripts/windows_lab_runtime.py --tools sdk/tools --sqlite-dll sortie/sqlite3.dll --output temporaire/tools`. Installer les dépendances verrouillées dans cette copie. Les binaires du SDK d’origine restent intacts. Contrôler les opérations SQLite en mémoire, l’import PJSUA2, les tests Windows natifs, le reçu des sources, l’audit du modèle puis l’autotest du binaire final. Les paragraphes historiques suivants décrivent le mécanisme d’identité de 0.2.0-LAB.
 
 ## Identité persistante CNG
 

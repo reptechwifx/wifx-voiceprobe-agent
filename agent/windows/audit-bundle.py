@@ -271,7 +271,9 @@ def audit(executable, *, secrets=(), allowed_test_keys=(), expected_version='0.9
     expected = {'main', 'portable_agent', 'portable_runtime', 'portable_gui', 'pjsua2', 'version'}
     if expected - modules:
         scanner.issues.append({'condition': 'required_agent_module_missing', 'modules': sorted(expected - modules)})
-    if not {'_pjsua2.pyd', 'python313.dll'}.issubset(archive.toc):
+    runtime = 'python314.dll' if expected_version=='0.9-030' else 'python313.dll'
+    runtimes = {name.lower() for name in archive.toc if re.fullmatch(r'python3[0-9]{2}\.dll',name,re.I)}
+    if runtimes!={runtime} or '_pjsua2.pyd' not in archive.toc:
         scanner.issues.append({'condition': 'required_native_runtime_missing'})
     trust = validate_trust(special.get('provisioning-public.pem', b''), special.get('build-trust.json', b'{}'), expected_fingerprint=expected_fingerprint)
     report = {'schema': 'wifx-portable-bundle-audit-v1', 'executable_sha256': hashlib.sha256(content).hexdigest(), 'executable_bytes': len(content), 'agent_version': expected_version, 'pe': pe, 'trust': trust, 'carchive_members': len(archive.toc), 'carchive_options': len(archive.options), 'pyz_modules': len(modules), 'archive_kinds': archive_kinds, 'inspected_members': len(scanner.members), 'inspected_unpacked_bytes': scanner.total, 'private_fixture_values_checked': len(set(secrets)), 'private_pem_candidates': scanner.pem_candidates, 'private_pem_format_markers': scanner.pem_format_markers, 'issues': scanner.issues, 'members': scanner.members, 'passed': not scanner.issues, 'authenticode_verified': False, 'executes_embedded_code': False}

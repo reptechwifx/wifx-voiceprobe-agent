@@ -395,12 +395,8 @@ def protect_temporary_directory(path):
 
 def websocket_connector():
     """Refuse every HTTP redirect before a bearer can reach another origin."""
-    from websockets.exceptions import InvalidHandshake
-    from websockets.legacy.client import Connect
-    class NoRedirectConnect(Connect):
-        def handle_redirect(self, uri):
-            raise InvalidHandshake("Redirection WSS refusée.")
-    return NoRedirectConnect
+    from transport_security import websocket_connector as direct_connector
+    return direct_connector()
 
 
 def portable_diagnostic(snapshot, lease):

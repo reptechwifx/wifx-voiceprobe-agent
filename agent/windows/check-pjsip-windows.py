@@ -15,8 +15,8 @@ def main():
     parser.add_argument('--module-dir', type=Path, required=True)
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
-    if sys.platform != 'win32' or platform.machine().upper() != 'AMD64' or sys.version_info[:2] != (3, 13):
-        raise ValueError('Windows AMD64 et Python 3.13 requis pour ce binaire.')
+    if sys.platform != 'win32' or platform.machine().upper() != 'AMD64' or sys.version_info[:3] != (3, 14, 11):
+        raise ValueError('Windows AMD64 et Python 3.14.11 requis pour ce binaire.')
     directory = args.module_dir.resolve()
     sys.path.insert(0, str(directory))
     # Keep the DLL-directory handle alive until libDestroy has completed.
@@ -37,7 +37,7 @@ def main():
             endpoint.audDevManager().setNullDev()
             version = endpoint.libVersion().full
             codecs = sorted(codec.codecId for codec in endpoint.codecEnum2())
-            if version != '2.16' or not all(any(value.startswith(name + '/') for value in codecs) for name in ('G722', 'PCMA', 'PCMU')):
+            if version != '2.18' or not all(any(value.startswith(name + '/') for value in codecs) for name in ('G722', 'PCMA', 'PCMU')):
                 raise ValueError('Version PJSIP ou codecs qualifiés absents.')
             report = {'platform': platform.platform(), 'architecture': platform.machine(), 'python': platform.python_version(), 'pjsip': version, 'codecs': codecs, 'receiver_timing': True, 'playout_observer': True, 'null_audio_device': True, 'lib_create_init_start_destroy': True, 'binding_sha256': hashlib.sha256((directory / '_pjsua2.pyd').read_bytes()).hexdigest()}
         finally:

@@ -1,5 +1,17 @@
 # Historique
 
+## 0.9-030 et gestionnaire 1.0.6 · candidat du 26 décembre 2026
+
+- PJSIP 2.18, sources et dépendances de transport verrouillées, image finale Alpine sans compilateur. Révision exacte et empreinte dans le contrat de compatibilité.
+- Mesures de réception RTP par seconde, ancrage UTC et restitution de la moyenne RTT cumulée disponible. Compatibilité de lecture des rapports antérieurs.
+- Thème sombre sur les pages locales. Fermeture des connexions navigateur interrompues sans erreur applicative inutile.
+- Preuve d’inactivité sur les historiques reconnus, maintien de la politique réseau en cas de retour arrière, vérification des séquences et de la cohérence des manifestes.
+- Windows AMD64 0.5.1-LAB, CPython 3.14.11. Distribution Windows de laboratoire sans Authenticode.
+
+## 0.9-029 et gestionnaire 1.0.5
+
+Version de référence antérieure. Conserver ses paquets signés pour les tests de migration.
+
 ## Windows portable 0.2.0-LAB — en cours de qualification
 
 EXE personnalisé unique avec provisioning v2 signé, lié au template autorisé et à son nonce. Identité persistante CNG par utilisateur et instance, réutilisable entre interventions explicitement approuvées, secrets temporaires protégés en mémoire, interface informative en français avec ressources officielles WIFX, zone de notification et confirmation de fermeture pendant un appel. Suppression explicite de la seule identité de cette sonde avec `--forget-identity`, confirmation Non par défaut et refus si elle est utilisée. Worker de packaging isolé avec catalogue fermé ; production refusée tant que la signature Windows de confiance n’est pas qualifiée. Les sources de l’administration Controller restent privées. Aucun EXE client ni nouvelle Release Windows n’est publié ; les artefacts, signatures, commandes et canaux Linux/Docker 1.0.0 sont conservés.
