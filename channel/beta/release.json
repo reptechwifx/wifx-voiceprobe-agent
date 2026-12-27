@@ -5,11 +5,11 @@
   "pjsip_version": "2.18",
   "pjsip_revision": "24abb0677caced2713848078e24611a7ce6d1692",
   "pjsip_source_sha256": "ec4a69bb6d3a69a10fdce2a15007bee90b04a9bdf36e265e5ff4eb208f17e24b",
-  "sequence": 2026122701,
+  "sequence": 2026122702,
   "expires": 1806102449,
   "version": "0.9-030",
-  "release_id": "0.9-030-44790ebfe84b",
-  "source_revision": "44790ebfe84b48fc08afb4f3a4559c6d62372bf0",
+  "release_id": "0.9-030-96c5935b2adc",
+  "source_revision": "96c5935b2adc28e1701f6f90d4b5a8f7abe46993",
   "development": false,
   "data_schema": 1,
   "rollback_compatible": true,
@@ -42,9 +42,9 @@
     "sha256": "2f65b053a4bd61ed774709fa853cace11acee574d73a2d42933b019fb71b165b"
   },
   "agent": {
-    "name": "voiceprobe-agent-0.9-030-44790ebfe84b.tar.gz",
-    "bytes": 180829,
-    "sha256": "28ae373e560e3d69211eadbdd7b4154d8a6252c155fdd615f0f76b9a7f246662"
+    "name": "voiceprobe-agent-0.9-030-96c5935b2adc.tar.gz",
+    "bytes": 180866,
+    "sha256": "bb11e49222c9cd66aa8ca110d7c9b7904fc2141586bf5db115d4893206ec844f"
   },
   "runtimes": {
     "debian-12-amd64-cp311": {
@@ -107,12 +107,26 @@
       "rtcp_arithmetic_sha256": "89456dc376829b7d07167f8f2178db7b26c000b3b22c7e22285a2456d7bb3d47"
     }
   },
-  "artifact_source": "https://github.com/reptechwifx/wifx-voiceprobe-agent/releases/download/agent-0.9-030-installer-1.0.6",
+  "artifact_source": "https://github.com/reptechwifx/wifx-voiceprobe-agent/releases/download/agent-0.9-030-installer-1.0.6-r2",
   "corresponding_sources": [
     {
-      "name": "corresponding-sources-agent-0.9-030-native.tar.gz",
-      "bytes": 96691786,
-      "sha256": "eb3394cc02d5c28cb5c1ae3b9623269c2e033dfee2115948a50460e5bb7f3ab0"
+      "name": "corresponding-sources-agent-0.9-030-r2.tar.gz",
+      "bytes": 470142466,
+      "sha256": "4d5a552e087b377d7ffea8dd3b106ac6b88312bd9f4b8feddcf17f0027b4a7ba"
     }
-  ]
+  ],
+  "docker": {
+    "name": "voiceprobe-agent-image-0.9-030-96c5935b2adc.tar.gz",
+    "bytes": 52221340,
+    "sha256": "88303acd9f43cd3751dc69440fbb49b478dda9de6cb3d1a4cb938a4a7682916a",
+    "recipe_sha256": "5e99ea53dc57f1b4b27dbff05fac3822181bcd081b3e5e92e28058b2bf6916c8",
+    "reference": "voiceprobe-agent-runtime:0.9-030-96c5935b2adc",
+    "image_ids": [
+      "sha256:06e17719db6032cf672387031983de4d09cbff4741e336e3180365b92f763881",
+      "sha256:b2720c40f5c53adb3d0f323f6956fc38c5aa9338dc464de4c73c22a3d5909e12"
+    ],
+    "rootfs_diff_ids": [
+      "sha256:b7d0c23474ed4fd27720f0dd3a7e77ca199623c16c060cd40a5c0d9cd03d0451"
+    ]
+  }
 }

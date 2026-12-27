@@ -1,5 +1,10 @@
 schema=1
 expires=1806102449
+docker_id1=sha256:06e17719db6032cf672387031983de4d09cbff4741e336e3180365b92f763881
+docker_id2=sha256:b2720c40f5c53adb3d0f323f6956fc38c5aa9338dc464de4c73c22a3d5909e12
 manager=agent-manager-2f65b053a4bd.py
 manager_sha256=2f65b053a4bd61ed774709fa853cace11acee574d73a2d42933b019fb71b165b
-artifact_source=https://github.com/reptechwifx/wifx-voiceprobe-agent/releases/download/agent-0.9-030-installer-1.0.6
+docker=voiceprobe-agent-image-0.9-030-96c5935b2adc.tar.gz
+docker_sha256=88303acd9f43cd3751dc69440fbb49b478dda9de6cb3d1a4cb938a4a7682916a
+docker_reference=voiceprobe-agent-runtime:0.9-030-96c5935b2adc
+artifact_source=https://github.com/reptechwifx/wifx-voiceprobe-agent/releases/download/agent-0.9-030-installer-1.0.6-r2

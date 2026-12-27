@@ -1,8 +1,8 @@
 schema=1
-sequence=2026122701
+sequence=2026122702
 expires=1806102449
 manager=agent-manager-2f65b053a4bd.py
 manager_sha256=2f65b053a4bd61ed774709fa853cace11acee574d73a2d42933b019fb71b165b
 manager_bytes=151988
-source_revision=44790ebfe84b48fc08afb4f3a4559c6d62372bf0
-artifact_source=https://github.com/reptechwifx/wifx-voiceprobe-agent/releases/download/agent-0.9-030-installer-1.0.6
+source_revision=96c5935b2adc28e1701f6f90d4b5a8f7abe46993
+artifact_source=https://github.com/reptechwifx/wifx-voiceprobe-agent/releases/download/agent-0.9-030-installer-1.0.6-r2
