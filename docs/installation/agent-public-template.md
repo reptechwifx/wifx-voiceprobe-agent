@@ -2,11 +2,11 @@
 
 Distribution Agent uniquement, sans Controller, PostgreSQL ni credentials WIFX.
 
-La version 0.9-030 utilise le gestionnaire 1.0.6 et PJSUA2 2.18. Deux environnements Linux natifs sont distribués avec systemd. Debian 12 AMD64 utilise Python 3.11. Debian 13 et Raspberry Pi OS 64 bits basé sur Debian 13 utilisent Python 3.13 sur ARM64. Le service Web local conserve le port 18441. La validation ARM64 sous QEMU ne couvre pas le matériel Raspberry Pi. Windows x64 suit son propre parcours EXE.
+La version 0.9-030 utilise le gestionnaire 1.0.6 et PJSUA2 2.18. Deux environnements Linux natifs sont distribués avec systemd. Debian 12 AMD64 utilise Python 3.11. Debian 13 et Raspberry Pi OS 64 bits basé sur Debian 13 utilisent Python 3.13 sur ARM64. Le service Web local conserve le port 18441. La validation ARM64 sous QEMU ne couvre pas le matériel Raspberry Pi. Windows x64 suit son propre parcours EXE. L’édition 2 fournit également une image Docker Linux AMD64 à couche unique. Sur Synology Intel, cette installation exige Docker ou Container Manager, le réseau hôte et un répertoire persistant dédié à Voice Probe. Le relais de maintenance dispose de privilèges sur l’hôte et doit être réservé à son administrateur. Les essais Docker en laboratoire ne couvrent pas toutes les configurations matérielles DSM.
 
 Les commandes d’installation du canal suivent sa version signée active. La présence d’un candidat dans cette archive n’autorise aucune promotion. Les procédures de maintenance doivent respecter le drainage des appels, la vérification des signatures et la compatibilité de retour arrière. Une preuve d’inactivité absente ou périmée suspend l’opération.
 
-Les versions signées, leurs dépendances et les sources correspondantes sont disponibles après promotion dans le [dépôt public de l’Agent](https://github.com/reptechwifx/wifx-voiceprobe-agent). Aucune authentification GitLab n’est nécessaire. Les distributions Ubuntu et Docker Synology antérieures restent disponibles dans leurs publications d’origine. Elles ne reçoivent aucun paquet 0.9-030. Le périmètre du manifeste signé et du présent guide remplace les anciennes indications de plateforme encore incluses dans l’archive de code commune.
+Les versions signées, leurs dépendances et les sources correspondantes sont disponibles après promotion dans le [dépôt public de l’Agent](https://github.com/reptechwifx/wifx-voiceprobe-agent). Aucune authentification GitLab n’est nécessaire. Les anciennes éditions Ubuntu restent disponibles dans leurs publications d’origine. Le canal bêta 0.9-030 ne propose aucun paquet Ubuntu. Une installation déjà en version 0.9-030 peut rester en service telle quelle.
 
 ## Première installation et maintenance
 

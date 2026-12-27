@@ -59,16 +59,31 @@ def verify_dsc(path):
     return count
 def main():
     global CACHE
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--sdk',required=True,action='append',type=Path);p.add_argument('--output',required=True,type=Path);p.add_argument('--cache',type=Path);p.add_argument('--openblas-revision',required=True);p.add_argument('--openblas-sha256',required=True);args=p.parse_args();os.umask(0o077);CACHE=args.cache
-    if not re.fullmatch('[a-f0-9]{8,40}',args.openblas_revision) or not re.fullmatch('[a-f0-9]{64}',args.openblas_sha256):
-        raise ValueError('Références qualifiées explicites requises.')
+    from agent_build_container import run_container
+    import agent_apk_sources
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--image',required=True);p.add_argument('--sdk',required=True,action='append',type=Path);p.add_argument('--output',required=True,type=Path);p.add_argument('--cache',type=Path);p.add_argument('--openblas-revision',required=True);p.add_argument('--openblas-sha256',required=True);args=p.parse_args();os.umask(0o077);CACHE=args.cache
+    if not re.fullmatch('voiceprobe-agent-runtime:[A-Za-z0-9_.-]+',args.image) or not re.fullmatch('[a-f0-9]{8,40}',args.openblas_revision) or not re.fullmatch('[a-f0-9]{64}',args.openblas_sha256):raise ValueError('Références qualifiées explicites requises.')
     platforms=[]
     for path in args.sdk:
         with tarfile.open(path) as archive:
             platforms.append(json.load(archive.extractfile('pjsip/binary.json'))['platform'])
     if sorted(platforms)!=['debian-12-amd64-cp311','debian-13-arm64-cp313']:
         raise ValueError('Les deux SDK Debian sont obligatoires.')
-    collect_sources(args,[],False)
+    dk=['docker','--host','unix:///var/run/docker.sock'];info=json.loads(subprocess.check_output(dk+['info','--format','{{json .}}']))
+    if info['Name']!='docker-desktop':raise ValueError('Collecte contrôlée Marc-Home/Docker Desktop requise.')
+    image=json.loads(subprocess.check_output(dk+['image','inspect',args.image]))[0]
+    if image['Config'].get('Labels',{}).get('net.wifx.project')!='voiceprobe-agent' or image['Architecture']!='amd64':raise ValueError('Image Agent AMD64 identifiée requise.')
+    def inspect_tool(command,*arguments):
+        return run_container(dk,['--pull=never','--network','none','--read-only','--cap-drop','ALL',
+            '--security-opt','no-new-privileges:true','--tmpfs','/var/lib/voiceprobe','--entrypoint',command,
+            image['Id'],*arguments],capture=True).decode()
+    alpine='ID=alpine' in inspect_tool('cat','/etc/os-release').splitlines()
+    if alpine:
+        rows=agent_apk_sources.installed(inspect_tool('cat','/lib/apk/db/installed'))
+    else:
+        raw=inspect_tool('dpkg-query','-W','-f=${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n')
+        rows=[dict(zip(['binary','version','source','source_version'],line.split('\t'))) for line in raw.splitlines()]
+    collect_sources(args,rows,alpine)
 
 
 def collect_sources(args,rows,alpine):

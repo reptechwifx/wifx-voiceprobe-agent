@@ -1,8 +1,8 @@
 # WIFX Voice Probe Agent
 
-## Version 0.9-030 et installateur 1.0.6
+## Version 0.9-030, édition 2 et installateur 1.0.6
 
-Le manifeste signé couvre Debian 12 AMD64, Debian 13 ARM64 et Raspberry Pi OS 64 bits basé sur Debian 13. Les versions Ubuntu et Docker Synology présentes dans les anciennes publications restent inchangées. Les instructions de ces anciennes versions ne concernent que les installations correspondantes.
+Le canal bêta distribue les paquets Debian 12 AMD64, Debian 13 ARM64, Raspberry Pi OS 64 bits basé sur Debian 13 et une image Docker Linux AMD64 pour les installations compatibles, y compris Synology. Les paquets natifs conservent leurs binaires PJSIP. Une sonde déjà en 0.9-030 ne nécessite aucune intervention. Les anciennes publications Ubuntu restent disponibles séparément.
 
 Consulter la [procédure de vérification du lanceur signé](docs/installation/agent-public-template.md). Conserver le relais de maintenance déjà activé. En l’absence de preuve de fin des appels, ne pas interrompre le service.
 
@@ -14,7 +14,7 @@ Consulter la [procédure de vérification du lanceur signé](docs/installation/a
 
 Si le gestionnaire ne peut pas prouver l’absence d’appel, suspendre la maintenance, conserver le service et consulter `sudo voiceprobe-agent diagnose`. Après le rétablissement d’un état récent, reprendre avec `sudo voiceprobe-agent update --strict --check`. Un Agent historique de provenance inconnue exige une migration supervisée, sans suppression de verrou ni arrêt forcé.
 
-Les sources correspondantes documentent les archives amont, les contrôles et les fichiers de tests tiers retirés. Pour préparer une distribution, utiliser les outils natifs de la révision de promotion. Le tag applicatif conserve la provenance exacte des binaires.
+Les sources correspondantes documentent les archives amont et les contrôles de contenu. Les recettes de cette édition figurent dans le tag agent-0.9-030-installer-1.0.6-r2. Les contrôles Docker effectués en laboratoire ne constituent pas une certification matérielle DSM.
 
 ## Historique des versions antérieures
 
